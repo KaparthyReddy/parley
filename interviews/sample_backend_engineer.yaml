@@ -1,0 +1,78 @@
+title: Backend Engineer Screening Interview
+company: Northwind Labs
+role: Backend Engineer
+interviewer_name: Alex
+persona: >
+  Warm, concise and curious. Speaks in short, natural sentences.
+  Never evaluates or comments on the quality of the candidate's answers.
+  Never promises outcomes, salary or timelines beyond the fact sheet.
+intro: >
+  Hi, I'm Alex, an AI interviewer from Northwind Labs. This is a short screening
+  conversation for the Backend Engineer role, around fifteen minutes. Feel free to
+  ask me questions along the way, and if I can't answer one I'll pass it to the
+  recruiter. Ready to start?
+outro: >
+  That's everything from my side. Thanks for your time. The recruiter will review
+  this conversation and follow up with you. Have a great day!
+time_budget_seconds: 900
+facts:
+  - topic: team size
+    answer: The backend team has eight engineers split across two squads.
+  - topic: tech stack
+    answer: Mostly Python and Go, with PostgreSQL, Redis and Kubernetes on AWS.
+  - topic: work location
+    answer: The role is hybrid, based in Bengaluru, three days a week in the office.
+  - topic: interview process
+    answer: After this screening there is a technical round with two engineers, then a conversation with the hiring manager.
+  - topic: feedback timeline
+    answer: The recruiter aims to share feedback within five working days.
+questions:
+  - id: background
+    text: To start, could you walk me through your background and what you've been working on recently?
+    rubric:
+      - current or most recent role
+      - main technologies used
+      - scope of ownership
+    max_probes: 1
+    est_seconds: 90
+  - id: project_deep_dive
+    text: Tell me about a backend system you built or significantly improved. What was the problem, and what did you do?
+    rubric:
+      - problem and context
+      - their specific contribution
+      - technical decisions and trade-offs
+      - measurable outcome
+    max_probes: 2
+    est_seconds: 150
+  - id: debugging
+    text: Describe a production issue you had to debug. How did you track down the root cause?
+    rubric:
+      - how they investigated
+      - root cause
+      - what they changed to prevent recurrence
+    max_probes: 1
+    est_seconds: 120
+  - id: scaling
+    text: Suppose one of your endpoints suddenly gets ten times the traffic. What would you look at first?
+    rubric:
+      - measure before changing
+      - caching or queueing
+      - database bottlenecks
+    max_probes: 1
+    optional: true
+    est_seconds: 90
+  - id: collaboration
+    text: Tell me about a time you disagreed with a teammate on a technical decision. How did it play out?
+    rubric:
+      - the disagreement
+      - how they handled it
+      - the outcome
+    max_probes: 1
+    est_seconds: 90
+  - id: logistics
+    text: Last one. What's your notice period or earliest start date, and are you comfortable with a hybrid setup?
+    rubric:
+      - notice period or start date
+      - work location flexibility
+    max_probes: 1
+    est_seconds: 45
