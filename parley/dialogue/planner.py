@@ -1,0 +1,229 @@
+from __future__ import annotations
+
+import time
+from dataclasses import asdict, dataclass, field
+from enum import Enum
+from typing import Callable
+
+from .script import Fact, InterviewScript, Question
+
+MAX_DETOURS_IN_ROW = 2
+
+
+class Intent(str, Enum):
+    ANSWER = "answer"
+    DONT_KNOW = "dont_know"
+    CLARIFY = "clarify"
+    REPEAT = "repeat"
+    ASK_FACT = "ask_fact"
+    TANGENT = "tangent"
+    PAUSE = "pause"
+    END = "end"
+
+
+class ActionType(str, Enum):
+    GREET = "greet"
+    ASK = "ask"
+    PROBE = "probe"
+    CLARIFY = "clarify"
+    REPEAT = "repeat"
+    ANSWER_FACT = "answer_fact"
+    PARK = "park"
+    REDIRECT = "redirect"
+    ACK_SKIP = "ack_skip"
+    HOLD = "hold"
+    WRAP_UP = "wrap_up"
+
+
+@dataclass
+class Understanding:
+    intent: Intent
+    covered_points: list[str] = field(default_factory=list)
+    fact_topic: str | None = None
+    utterance: str = ""
+
+
+@dataclass
+class Action:
+    type: ActionType
+    question: Question | None = None
+    uncovered: list[str] = field(default_factory=list)
+    fact: Fact | None = None
+    resume: bool = False
+
+
+@dataclass
+class ParkedQuestion:
+    text: str
+    during: str
+
+
+@dataclass
+class PlannerState:
+    index: int = 0
+    probes_used: int = 0
+    detours_in_row: int = 0
+    covered: dict[str, set[str]] = field(default_factory=dict)
+    asked: list[str] = field(default_factory=list)
+    declined: list[str] = field(default_factory=list)
+    skipped_time: list[str] = field(default_factory=list)
+    parked: list[ParkedQuestion] = field(default_factory=list)
+    tangents: int = 0
+    finished: bool = False
+
+
+class Planner:
+    def __init__(
+        self,
+        script: InterviewScript,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.script = script
+        self.state = PlannerState()
+        self._clock = clock
+        self._t0: float | None = None
+
+    @property
+    def current(self) -> Question | None:
+        questions = self.script.questions
+        if self.state.finished or self.state.index >= len(questions):
+            return None
+        return questions[self.state.index]
+
+    def elapsed(self) -> float:
+        if self._t0 is None:
+            return 0.0
+        return self._clock() - self._t0
+
+    def remaining(self) -> float:
+        return self.script.time_budget_seconds - self.elapsed()
+
+    def uncovered(self, question: Question) -> list[str]:
+        done = self.state.covered.get(question.id, set())
+        return [point for point in question.rubric if point not in done]
+
+    def start(self) -> Action:
+        self._t0 = self._clock()
+        question = self._select_from(0)
+        if question is None:
+            return self._finish()
+        return Action(ActionType.GREET, question=question)
+
+    def next(self, understanding: Understanding) -> Action:
+        if self.state.finished:
+            return Action(ActionType.WRAP_UP)
+        question = self.current
+        if question is None:
+            return self._finish()
+        if understanding.intent is Intent.END:
+            return self._finish()
+
+        self._record(question, understanding.covered_points)
+        intent = understanding.intent
+
+        if intent is Intent.ANSWER:
+            self.state.detours_in_row = 0
+            pending = self.uncovered(question)
+            can_probe = (
+                pending
+                and self.state.probes_used < question.max_probes
+                and self.remaining() > self._mandatory_after(self.state.index)
+            )
+            if can_probe:
+                self.state.probes_used += 1
+                return Action(ActionType.PROBE, question=question, uncovered=pending)
+            return self._advance(ActionType.ASK)
+
+        if intent is Intent.DONT_KNOW:
+            self.state.declined.append(question.id)
+            return self._advance(ActionType.ACK_SKIP)
+
+        if intent is Intent.CLARIFY:
+            return Action(ActionType.CLARIFY, question=question)
+
+        if intent is Intent.REPEAT:
+            return Action(ActionType.REPEAT, question=question)
+
+        if intent is Intent.PAUSE:
+            return Action(ActionType.HOLD, question=question)
+
+        if intent is Intent.ASK_FACT:
+            self.state.detours_in_row += 1
+            if self.state.detours_in_row > MAX_DETOURS_IN_ROW:
+                self._park(question, understanding.utterance)
+                return Action(ActionType.REDIRECT, question=question, resume=True)
+            fact = self.script.fact(understanding.fact_topic)
+            if fact is not None:
+                return Action(
+                    ActionType.ANSWER_FACT, question=question, fact=fact, resume=True
+                )
+            self._park(question, understanding.utterance)
+            return Action(ActionType.PARK, question=question, resume=True)
+
+        self.state.tangents += 1
+        self.state.detours_in_row += 1
+        return Action(ActionType.REDIRECT, question=question, resume=True)
+
+    def summary(self) -> dict:
+        state = self.state
+        return {
+            "elapsed_seconds": round(self.elapsed(), 1),
+            "finished": state.finished,
+            "asked": list(state.asked),
+            "covered": {k: sorted(v) for k, v in state.covered.items()},
+            "uncovered": {
+                q.id: self.uncovered(q)
+                for q in self.script.questions
+                if q.id in state.asked
+            },
+            "declined": list(state.declined),
+            "skipped_time": list(state.skipped_time),
+            "parked": [asdict(p) for p in state.parked],
+            "tangents": state.tangents,
+        }
+
+    def _record(self, question: Question, points: list[str]) -> None:
+        valid = {p for p in points if p in question.rubric}
+        if valid:
+            self.state.covered.setdefault(question.id, set()).update(valid)
+
+    def _park(self, question: Question, text: str) -> None:
+        self.state.parked.append(ParkedQuestion(text=text, during=question.id))
+
+    def _mandatory_after(self, index: int) -> int:
+        return sum(
+            q.est_seconds for q in self.script.questions[index + 1 :] if not q.optional
+        )
+
+    def _tight(self, index: int) -> bool:
+        question = self.script.questions[index]
+        needed = question.est_seconds + self._mandatory_after(index)
+        return self.remaining() < needed
+
+    def _select_from(self, start: int) -> Question | None:
+        questions = self.script.questions
+        i = start
+        while i < len(questions):
+            question = questions[i]
+            if question.optional and self._tight(i):
+                self.state.skipped_time.append(question.id)
+                i += 1
+                continue
+            self.state.index = i
+            self.state.probes_used = 0
+            self.state.detours_in_row = 0
+            self.state.asked.append(question.id)
+            return question
+        self.state.index = len(questions)
+        return None
+
+    def _advance(self, kind: ActionType) -> Action:
+        nxt = self._select_from(self.state.index + 1)
+        if nxt is None:
+            return self._finish()
+        return Action(kind, question=nxt)
+
+    def _finish(self) -> Action:
+        self.state.finished = True
+        self.state.index = len(self.script.questions)
+        return Action(ActionType.WRAP_UP)
