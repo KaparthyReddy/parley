@@ -86,15 +86,15 @@ class MockLLM:
         temperature: float = 0.3,
     ) -> AsyncIterator[str]:
         content = _last_user(messages)
-        fact = re.search(r"FACT: (.*)", content)
-        question = re.search(r"QUESTION: (.*)", content)
-        follow = re.search(r"FOLLOW_UP_ABOUT: (.*)", content)
+        fact = re.search(r"^FACT: (.*)$", content, re.MULTILINE)
+        follow = re.search(r"^FOLLOW_UP_ABOUT: (.*)$", content, re.MULTILINE)
+        question = re.search(r"^QUESTION: (.*)$", content, re.MULTILINE)
         if fact:
             text = fact.group(1)
-        elif question:
-            text = f"In other words: {question.group(1)}"
         elif follow:
             text = f"Could you say more about {follow.group(1).split(',')[0].strip()}?"
+        elif question:
+            text = f"In other words: {question.group(1)}"
         else:
             text = "Could you tell me more about that?"
         for word in text.split(" "):
