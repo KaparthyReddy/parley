@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import AsyncIterator, Protocol
 
 import httpx
@@ -12,6 +13,14 @@ MAX_ATTEMPTS = 3
 
 class ProviderError(RuntimeError):
     pass
+
+
+@dataclass
+class Transcription:
+    text: str
+    dropped_segments: int = 0
+    no_speech_prob: float = 0.0
+    avg_logprob: float = 0.0
 
 
 def backoff_delay(response: httpx.Response, attempt: int) -> float:
@@ -46,7 +55,9 @@ class LLM(Protocol):
 
 
 class STT(Protocol):
-    async def transcribe(self, pcm16: bytes, sample_rate: int = 16000) -> str: ...
+    async def transcribe(
+        self, pcm16: bytes, sample_rate: int = 16000
+    ) -> Transcription | str: ...
 
 
 class TTS(Protocol):
