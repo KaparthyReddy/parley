@@ -20,14 +20,14 @@ logging.basicConfig(level=logging.INFO)
 WEB_DIR = ROOT / "web"
 REPORT_DIR = ROOT / "reports"
 MAX_SESSIONS = int(os.getenv("MAX_SESSIONS", "50"))
+TRUTHY = {"1", "true", "yes"}
 
 
 def create_app(mock: bool | None = None) -> FastAPI:
     use_mock = (
-        mock
-        if mock is not None
-        else os.getenv("PARLEY_MOCK", "").lower() in {"1", "true", "yes"}
+        mock if mock is not None else os.getenv("PARLEY_MOCK", "").lower() in TRUTHY
     )
+    barge_in = os.getenv("PARLEY_BARGE_IN", "").lower() in TRUTHY
     settings = load_settings()
     script = load_script(settings.interview_path)
 
@@ -52,7 +52,12 @@ def create_app(mock: bool | None = None) -> FastAPI:
 
     @app.get("/health")
     async def health() -> dict:
-        return {"status": "ok", "active_sessions": app.state.active, "mock": use_mock}
+        return {
+            "status": "ok",
+            "active_sessions": app.state.active,
+            "mock": use_mock,
+            "barge_in": barge_in,
+        }
 
     @app.get("/api/interview")
     async def interview() -> dict:
@@ -82,6 +87,7 @@ def create_app(mock: bool | None = None) -> FastAPI:
             ws.send_json,
             ws.send_bytes,
             report_dir=REPORT_DIR,
+            barge_in=barge_in,
         )
         try:
             while True:
