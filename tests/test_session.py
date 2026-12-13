@@ -55,7 +55,7 @@ class SlowSTT:
         return "hello there"
 
 
-def make_session(tmp_path, stt=None, tts=None):
+def make_session(tmp_path, stt=None, tts=None, barge_in=False):
     capture = Capture()
     script = load_script(SAMPLE)
     session = InterviewSession(
@@ -67,6 +67,7 @@ def make_session(tmp_path, stt=None, tts=None):
         capture.send_audio,
         vad=FakeVAD(),
         report_dir=tmp_path,
+        barge_in=barge_in,
     )
     return session, capture, script
 
@@ -139,14 +140,45 @@ async def test_noise_transcript_is_ignored(tmp_path):
     await session.close()
 
 
-async def test_barge_in_cancels_speech(tmp_path):
-    session, capture, _ = make_session(tmp_path, tts=SlowTTS())
+async def test_barge_in_cancels_speech_when_enabled(tmp_path):
+    session, capture, _ = make_session(tmp_path, tts=SlowTTS(), barge_in=True)
     await session.start()
     await asyncio.sleep(0.05)
     await session.on_audio(SPEECH * 6)
     assert {"type": "user_speaking"} in capture.events
     assert session.state is State.LISTENING
     assert capture.audio == []
+    await session.close()
+
+
+async def test_agent_keeps_talking_by_default(tmp_path):
+    session, capture, script = make_session(tmp_path, tts=SlowTTS())
+    await session.start()
+    await asyncio.sleep(0.05)
+    await session.on_audio(SPEECH * 6)
+    assert session.state is State.SPEAKING
+    assert {"type": "user_speaking"} not in capture.events
+    await session.wait_idle()
+    assert capture.texts()[-1] == script.questions[0].text
+    assert len(capture.audio) == len(capture.texts())
+    await session.close()
+
+
+async def test_speech_during_agent_is_answered_after(tmp_path):
+    stt = MockSTT(["I handle payments and my ownership covers three services"])
+    session, capture, script = make_session(tmp_path, stt=stt, tts=SlowTTS())
+    await session.start()
+    await asyncio.sleep(0.05)
+    await session.on_audio(SPEECH * 20 + SILENCE * 30)
+    assert capture.candidate_lines() == []
+    await session.wait_idle()
+    texts = capture.texts()
+    assert texts[1] == script.questions[0].text
+    assert capture.candidate_lines() == [
+        "I handle payments and my ownership covers three services"
+    ]
+    assert "Could you say more about current or most recent role?" in texts
+    assert session.state is State.LISTENING
     await session.close()
 
 
