@@ -9,6 +9,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Awaitable, Callable
 
+from .audio.quality import DEFAULT_MIN_RMS, judge_utterance, loud_rms
 from .audio.turn_detector import (
     SpeechDetector,
     TurnConfig,
@@ -22,15 +23,13 @@ from .dialogue.responder import Responder
 from .dialogue.script import InterviewScript
 from .dialogue.transcript import Turn
 from .dialogue.understanding import Understander
-from .providers.base import LLM, STT, TTS
+from .providers.base import LLM, STT, TTS, Transcription
 from .report.writer import Evidence, build_report, write_report
 
 logger = logging.getLogger(__name__)
 
 JsonSender = Callable[[dict], Awaitable[None]]
 AudioSender = Callable[[bytes], Awaitable[None]]
-
-HALLUCINATIONS = {"thank you", "thanks for watching", "you", "bye", "the end"}
 
 
 class State(str, Enum):
@@ -55,6 +54,7 @@ class InterviewSession:
         turn_config: TurnConfig | None = None,
         report_dir: str | Path | None = None,
         barge_in: bool = False,
+        min_rms: float = DEFAULT_MIN_RMS,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.script = script
@@ -74,6 +74,7 @@ class InterviewSession:
         self._detector = TurnDetector(vad, turn_config)
         self._report_dir = Path(report_dir) if report_dir else ROOT / "reports"
         self._barge_in = barge_in
+        self._min_rms = min_rms
         self._clock = clock
         self.state = State.IDLE
         self.history: list[Turn] = []
@@ -140,11 +141,15 @@ class InterviewSession:
             return
         self._closed = True
         await self._cancel_task()
-        await self._finish("completed" if self.planner.state.finished else "incomplete")
+        status = self._final_status() if self.planner.state.finished else "incomplete"
+        await self._finish(status)
 
     async def wait_idle(self) -> None:
         while self._task is not None and not self._task.done():
             await asyncio.gather(self._task, return_exceptions=True)
+
+    def _final_status(self) -> str:
+        return "terminated" if self.planner.state.terminated else "completed"
 
     def _audible(self) -> bool:
         if self.state is State.SPEAKING:
@@ -177,7 +182,7 @@ class InterviewSession:
             if self.state is State.ENDED:
                 return
             if self.planner.state.finished:
-                await self._finish("completed")
+                await self._finish(self._final_status())
                 return
             await self._set_state(State.LISTENING)
 
@@ -200,17 +205,31 @@ class InterviewSession:
         self._launch(self._guard(self._utterance_turn(self._carry, self._carry_ms)))
 
     async def _utterance_turn(self, pcm: bytes, speech_ms: int) -> None:
-        text = (await self.stt.transcribe(pcm)).strip()
-        logger.info("stt (%d ms speech): %r", speech_ms, text)
-        if self._is_noise(text, speech_ms):
-            logger.info("dropped as noise")
+        result = await self.stt.transcribe(pcm)
+        if isinstance(result, Transcription):
+            raw = result.text
+            dropped = result.dropped_segments
+        else:
+            raw = str(result or "")
+            dropped = 0
+        rms = loud_rms(pcm)
+        logger.info(
+            "stt (%d ms speech, rms %.0f, dropped segments %d): %r",
+            speech_ms,
+            rms,
+            dropped,
+            raw,
+        )
+        text, reason = judge_utterance(raw, speech_ms, rms, min_rms=self._min_rms)
+        if reason is not None:
+            logger.info("dropped (%s)", reason)
             self._carry = b""
             self._carry_ms = 0
             await self._set_state(State.LISTENING)
             return
         question = self.planner.current
         if question is None:
-            await self._finish("completed")
+            await self._finish(self._final_status())
             return
         understanding = await self.understander.understand(
             text, question, self.planner.uncovered(question), self.history
@@ -258,7 +277,7 @@ class InterviewSession:
                     text += " [interrupted]"
                 self.history.append(Turn("interviewer", text))
         if self.planner.state.finished:
-            await self._finish("completed")
+            await self._finish(self._final_status())
             return
         if self._pending and not (self._track_playback and self._playing):
             await self._start_pending_turn()
@@ -308,14 +327,6 @@ class InterviewSession:
             logger.info("report written: %s", report_name)
         await self._send({"type": "ended", "status": status, "report": report_name})
 
-    def _is_noise(self, text: str, speech_ms: int) -> bool:
-        cleaned = text.strip().lower()
-        if len(cleaned) < 2:
-            return True
-        if speech_ms < 1500 and cleaned.strip(" .!?,") in HALLUCINATIONS:
-            return True
-        return False
-
     def _launch(self, coro: Awaitable[None]) -> None:
         task = asyncio.ensure_future(coro)
         task.add_done_callback(self._log_task)
@@ -338,7 +349,13 @@ class InterviewSession:
             logger.exception("turn failed")
             self._carry = b""
             self._carry_ms = 0
-            await self._send({"type": "error", "message": str(exc)[:200]})
+            await self._send(
+                {
+                    "type": "error",
+                    "message": "Technical problem on our side. Please repeat that.",
+                    "detail": str(exc)[:200],
+                }
+            )
             if self.state is not State.ENDED:
                 await self._set_state(State.LISTENING)
 
