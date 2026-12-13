@@ -54,6 +54,7 @@ class InterviewSession:
         vad: SpeechDetector | None = None,
         turn_config: TurnConfig | None = None,
         report_dir: str | Path | None = None,
+        barge_in: bool = False,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.script = script
@@ -72,6 +73,7 @@ class InterviewSession:
             logger.info("vad backend: %s", vad.backend)
         self._detector = TurnDetector(vad, turn_config)
         self._report_dir = Path(report_dir) if report_dir else ROOT / "reports"
+        self._barge_in = barge_in
         self._clock = clock
         self.state = State.IDLE
         self.history: list[Turn] = []
@@ -81,6 +83,8 @@ class InterviewSession:
         self._task: asyncio.Task | None = None
         self._carry = b""
         self._carry_ms = 0
+        self._pending = b""
+        self._pending_ms = 0
         self._t_end: float | None = None
         self._started_at: datetime | None = None
         self._closed = False
@@ -130,10 +134,13 @@ class InterviewSession:
             await asyncio.gather(self._task, return_exceptions=True)
 
     async def _on_speech_start(self) -> None:
+        if self.state is State.SPEAKING and not self._barge_in:
+            logger.info("speech start while agent is speaking: not interrupting")
+            return
         logger.info("speech start (state=%s)", self.state.value)
         await self._send({"type": "user_speaking"})
         if self.state in (State.SPEAKING, State.THINKING):
-            logger.info("barge-in: cancelling current task")
+            logger.info("cancelling current task")
             await self._cancel_task()
             if self.state is State.ENDED:
                 return
@@ -143,6 +150,13 @@ class InterviewSession:
             await self._set_state(State.LISTENING)
 
     async def _on_speech_end(self, event: TurnEvent) -> None:
+        if self.state is State.SPEAKING and not self._barge_in:
+            self._pending += event.pcm
+            self._pending_ms += event.speech_ms
+            logger.info(
+                "queued %d ms of speech until the agent finishes", self._pending_ms
+            )
+            return
         logger.info("speech end (%d ms of speech)", event.speech_ms)
         if self._task is not None and not self._task.done():
             await self._cancel_task()
@@ -212,8 +226,17 @@ class InterviewSession:
                 self.history.append(Turn("interviewer", text))
         if self.planner.state.finished:
             await self._finish("completed")
-        else:
-            await self._set_state(State.LISTENING)
+            return
+        if self._pending:
+            self._carry = self._pending
+            self._carry_ms = self._pending_ms
+            self._pending = b""
+            self._pending_ms = 0
+            self._t_end = self._clock()
+            await self._set_state(State.THINKING)
+            await self._utterance_turn(self._carry, self._carry_ms)
+            return
+        await self._set_state(State.LISTENING)
 
     async def _record_ttfa(self) -> None:
         if self._t_end is None:
