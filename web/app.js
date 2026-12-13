@@ -24,18 +24,21 @@ let lastSpeaker = null;
 let lastBubble = null;
 
 class Player {
-  constructor(ctx) {
+  constructor(ctx, onIdle) {
     this.ctx = ctx;
+    this.onIdle = onIdle;
     this.epoch = 0;
     this.chain = Promise.resolve();
     this.nextTime = 0;
     this.sources = new Set();
     this.pending = 0;
+    this.wasActive = false;
   }
 
   enqueue(buffer) {
     const epoch = this.epoch;
     this.pending += 1;
+    this.wasActive = true;
     this.chain = this.chain.then(async () => {
       try {
         const decoded = await this.ctx.decodeAudioData(buffer);
@@ -44,6 +47,7 @@ class Player {
         console.debug("decode failed", err);
       } finally {
         this.pending -= 1;
+        this.checkIdle();
       }
     });
   }
@@ -56,7 +60,10 @@ class Player {
     source.start(start);
     this.nextTime = start + decoded.duration;
     this.sources.add(source);
-    source.onended = () => this.sources.delete(source);
+    source.onended = () => {
+      this.sources.delete(source);
+      this.checkIdle();
+    };
   }
 
   flush() {
@@ -70,10 +77,22 @@ class Player {
     }
     this.sources.clear();
     this.nextTime = 0;
+    this.checkIdle();
+  }
+
+  checkIdle() {
+    if (this.wasActive && this.pending === 0 && this.sources.size === 0) {
+      this.wasActive = false;
+      if (this.onIdle) this.onIdle();
+    }
   }
 
   get busy() {
     return this.ctx.currentTime < this.nextTime;
+  }
+
+  get active() {
+    return this.busy || this.pending > 0;
   }
 }
 
@@ -117,6 +136,14 @@ function showLatency() {
   els.latency.textContent = "Server response time: last " + last + " ms, avg " + avg + " ms";
 }
 
+function onPlayerIdle() {
+  if (!session) return;
+  if (session.ws.readyState === WebSocket.OPEN) {
+    session.ws.send(JSON.stringify({ type: "playback_idle", count: session.audioCount }));
+  }
+  if (session.serverState === "listening") setState("listening");
+}
+
 function onEvent(event) {
   switch (event.type) {
     case "ready":
@@ -124,7 +151,12 @@ function onEvent(event) {
       els.meta.textContent = event.role + " at " + event.company + " with " + event.interviewer + " (AI)";
       break;
     case "state":
-      setState(event.state);
+      session.serverState = event.state;
+      if (event.state === "listening" && session.player.active) {
+        setState("speaking");
+      } else {
+        setState(event.state);
+      }
       break;
     case "user_speaking":
       session.player.flush();
@@ -145,6 +177,7 @@ function onEvent(event) {
       break;
     case "ended":
       session.ended = true;
+      session.serverState = "ended";
       setState("ended");
       session.stream.getTracks().forEach((t) => t.stop());
       setNotice(
@@ -169,6 +202,7 @@ function onMessage(data) {
     }
     return;
   }
+  session.audioCount += 1;
   session.player.enqueue(data);
 }
 
@@ -177,7 +211,7 @@ function finishWhenDrained() {
   if (!current) return;
   const tick = () => {
     if (session !== current) return;
-    if (current.player.busy || current.player.pending > 0) {
+    if (current.player.active) {
       setTimeout(tick, 200);
       return;
     }
@@ -257,9 +291,11 @@ async function start() {
       micCtx,
       playCtx,
       node,
-      player: new Player(playCtx),
+      player: new Player(playCtx, onPlayerIdle),
       ttfa: [],
       ended: false,
+      audioCount: 0,
+      serverState: "idle",
     };
 
     node.port.onmessage = (message) => {
@@ -271,7 +307,7 @@ async function start() {
       }
     };
 
-    ws.onopen = () => ws.send(JSON.stringify({ type: "start" }));
+    ws.onopen = () => ws.send(JSON.stringify({ type: "start", playback_ack: true }));
     ws.onmessage = (message) => onMessage(message.data);
     ws.onerror = () => setNotice("Connection error. Is the server running?");
     ws.onclose = () => {
