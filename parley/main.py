@@ -109,7 +109,11 @@ def create_app(mock: bool | None = None) -> FastAPI:
                     continue
                 kind = payload.get("type")
                 if kind == "start":
-                    await session.start()
+                    await session.start(playback_ack=bool(payload.get("playback_ack")))
+                elif kind == "playback_idle":
+                    count = payload.get("count")
+                    if isinstance(count, int) and not isinstance(count, bool):
+                        await session.on_playback_idle(count)
                 elif kind == "stop":
                     break
         except WebSocketDisconnect:
