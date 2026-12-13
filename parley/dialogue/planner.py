@@ -8,6 +8,8 @@ from typing import Callable
 from .script import Fact, InterviewScript, Question
 
 MAX_DETOURS_IN_ROW = 2
+MAX_UNCLEAR_IN_ROW = 2
+MAX_OFF_LIMITS = 3
 
 
 class Intent(str, Enum):
@@ -19,6 +21,8 @@ class Intent(str, Enum):
     TANGENT = "tangent"
     PAUSE = "pause"
     END = "end"
+    UNCLEAR = "unclear"
+    OFF_LIMITS = "off_limits"
 
 
 class ActionType(str, Enum):
@@ -32,6 +36,9 @@ class ActionType(str, Enum):
     REDIRECT = "redirect"
     ACK_SKIP = "ack_skip"
     HOLD = "hold"
+    DIDNT_CATCH = "didnt_catch"
+    REFUSE = "refuse"
+    END_EARLY = "end_early"
     WRAP_UP = "wrap_up"
 
 
@@ -50,6 +57,8 @@ class Action:
     uncovered: list[str] = field(default_factory=list)
     fact: Fact | None = None
     resume: bool = False
+    attempt: int = 0
+    note: str = ""
 
 
 @dataclass
@@ -63,12 +72,16 @@ class PlannerState:
     index: int = 0
     probes_used: int = 0
     detours_in_row: int = 0
+    unclear_in_row: int = 0
     covered: dict[str, set[str]] = field(default_factory=dict)
     asked: list[str] = field(default_factory=list)
     declined: list[str] = field(default_factory=list)
+    unheard: list[str] = field(default_factory=list)
     skipped_time: list[str] = field(default_factory=list)
     parked: list[ParkedQuestion] = field(default_factory=list)
     tangents: int = 0
+    off_limits: int = 0
+    terminated: bool = False
     finished: bool = False
 
 
@@ -115,11 +128,32 @@ class Planner:
         question = self.current
         if question is None:
             return self._finish()
-        if understanding.intent is Intent.END:
+        intent = understanding.intent
+        if intent is Intent.END:
             return self._finish()
 
+        if intent is not Intent.UNCLEAR:
+            self.state.unclear_in_row = 0
         self._record(question, understanding.covered_points)
-        intent = understanding.intent
+
+        if intent is Intent.UNCLEAR:
+            self.state.unclear_in_row += 1
+            if self.state.unclear_in_row > MAX_UNCLEAR_IN_ROW:
+                self.state.unheard.append(question.id)
+                return self._advance(ActionType.ACK_SKIP, note="unheard")
+            return Action(
+                ActionType.DIDNT_CATCH,
+                question=question,
+                attempt=self.state.unclear_in_row,
+            )
+
+        if intent is Intent.OFF_LIMITS:
+            self.state.off_limits += 1
+            if self.state.off_limits >= MAX_OFF_LIMITS:
+                self.state.terminated = True
+                self._finish()
+                return Action(ActionType.END_EARLY)
+            return Action(ActionType.REFUSE, question=question, resume=True)
 
         if intent is Intent.ANSWER:
             self.state.detours_in_row = 0
@@ -169,6 +203,7 @@ class Planner:
         return {
             "elapsed_seconds": round(self.elapsed(), 1),
             "finished": state.finished,
+            "terminated": state.terminated,
             "asked": list(state.asked),
             "covered": {k: sorted(v) for k, v in state.covered.items()},
             "uncovered": {
@@ -177,9 +212,11 @@ class Planner:
                 if q.id in state.asked
             },
             "declined": list(state.declined),
+            "unheard": list(state.unheard),
             "skipped_time": list(state.skipped_time),
             "parked": [asdict(p) for p in state.parked],
             "tangents": state.tangents,
+            "off_limits": state.off_limits,
         }
 
     def _record(self, question: Question, points: list[str]) -> None:
@@ -212,16 +249,17 @@ class Planner:
             self.state.index = i
             self.state.probes_used = 0
             self.state.detours_in_row = 0
+            self.state.unclear_in_row = 0
             self.state.asked.append(question.id)
             return question
         self.state.index = len(questions)
         return None
 
-    def _advance(self, kind: ActionType) -> Action:
+    def _advance(self, kind: ActionType, note: str = "") -> Action:
         nxt = self._select_from(self.state.index + 1)
         if nxt is None:
             return self._finish()
-        return Action(kind, question=nxt)
+        return Action(kind, question=nxt, note=note)
 
     def _finish(self) -> Action:
         self.state.finished = True
