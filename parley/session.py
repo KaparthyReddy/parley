@@ -69,6 +69,7 @@ class InterviewSession:
             from .audio.vad import FrameVAD
 
             vad = FrameVAD()
+            logger.info("vad backend: %s", vad.backend)
         self._detector = TurnDetector(vad, turn_config)
         self._report_dir = Path(report_dir) if report_dir else ROOT / "reports"
         self._clock = clock
@@ -114,6 +115,8 @@ class InterviewSession:
                 await self._on_speech_start()
             elif event.type is TurnEventType.SPEECH_END:
                 await self._on_speech_end(event)
+            elif event.type is TurnEventType.DISCARDED:
+                logger.info("blip discarded (%d ms of speech)", event.speech_ms)
 
     async def close(self) -> None:
         if self._closed:
@@ -127,8 +130,10 @@ class InterviewSession:
             await asyncio.gather(self._task, return_exceptions=True)
 
     async def _on_speech_start(self) -> None:
+        logger.info("speech start (state=%s)", self.state.value)
         await self._send({"type": "user_speaking"})
         if self.state in (State.SPEAKING, State.THINKING):
+            logger.info("barge-in: cancelling current task")
             await self._cancel_task()
             if self.state is State.ENDED:
                 return
@@ -138,6 +143,7 @@ class InterviewSession:
             await self._set_state(State.LISTENING)
 
     async def _on_speech_end(self, event: TurnEvent) -> None:
+        logger.info("speech end (%d ms of speech)", event.speech_ms)
         if self._task is not None and not self._task.done():
             await self._cancel_task()
         self._carry += event.pcm
@@ -148,7 +154,9 @@ class InterviewSession:
 
     async def _utterance_turn(self, pcm: bytes, speech_ms: int) -> None:
         text = (await self.stt.transcribe(pcm)).strip()
+        logger.info("stt (%d ms speech): %r", speech_ms, text)
         if self._is_noise(text, speech_ms):
+            logger.info("dropped as noise")
             self._carry = b""
             self._carry_ms = 0
             await self._set_state(State.LISTENING)
@@ -160,12 +168,19 @@ class InterviewSession:
         understanding = await self.understander.understand(
             text, question, self.planner.uncovered(question), self.history
         )
+        logger.info(
+            "intent=%s covered=%s fact_topic=%s",
+            understanding.intent.value,
+            understanding.covered_points,
+            understanding.fact_topic,
+        )
         self._carry = b""
         self._carry_ms = 0
         self.history.append(Turn("candidate", text))
         for point in understanding.covered_points:
             self.evidence.append(Evidence(question.id, point, text))
         action = self.planner.next(understanding)
+        logger.info("action=%s", action.type.value)
         await self._send({"type": "transcript", "speaker": "candidate", "text": text})
         await self._agent_turn(action, text)
 
@@ -240,6 +255,7 @@ class InterviewSession:
                 write_report, report, self._report_dir
             )
             report_name = self.report_paths[1].name
+            logger.info("report written: %s", report_name)
         await self._send({"type": "ended", "status": status, "report": report_name})
 
     def _is_noise(self, text: str, speech_ms: int) -> bool:
