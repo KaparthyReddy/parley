@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Parley</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <main>
+    <header>
+      <h1 id="title">Parley</h1>
+      <p id="meta">Voice interview</p>
+    </header>
+    <section class="controls">
+      <button id="start" type="button">Start interview</button>
+      <button id="stop" type="button" disabled>End</button>
+      <span id="state" class="pill" data-state="idle">Idle</span>
+    </section>
+    <div class="meter"><div id="level"></div></div>
+    <p id="notice" role="status"></p>
+    <section id="log" aria-live="polite"></section>
+    <footer>
+      <span id="latency"></span>
+      <span>Use headphones to avoid echo.</span>
+    </footer>
+  </main>
+  <script src="/app.js"></script>
+</body>
+</html>
