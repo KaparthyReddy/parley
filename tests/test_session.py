@@ -182,6 +182,39 @@ async def test_speech_during_agent_is_answered_after(tmp_path):
     await session.close()
 
 
+async def test_speech_while_client_still_playing_is_queued(tmp_path):
+    session, capture, _ = make_session(tmp_path)
+    await session.start(playback_ack=True)
+    await session.wait_idle()
+    assert session.state is State.LISTENING
+    await session.on_audio(SPEECH * 20 + SILENCE * 30)
+    assert {"type": "user_speaking"} not in capture.events
+    assert capture.candidate_lines() == []
+    await session.on_playback_idle(len(capture.audio))
+    await session.wait_idle()
+    assert capture.candidate_lines() == ["This is a mock transcript."]
+    await session.close()
+
+
+async def test_stale_playback_report_is_ignored(tmp_path):
+    session, capture, _ = make_session(tmp_path)
+    await session.start(playback_ack=True)
+    await session.wait_idle()
+    await session.on_playback_idle(0)
+    await session.on_audio(SPEECH * 20 + SILENCE * 30)
+    assert capture.candidate_lines() == []
+    await session.close()
+
+
+async def test_barge_in_with_client_playback_signals_flush(tmp_path):
+    session, capture, _ = make_session(tmp_path, barge_in=True)
+    await session.start(playback_ack=True)
+    await session.wait_idle()
+    await session.on_audio(SPEECH * 6)
+    assert {"type": "user_speaking"} in capture.events
+    await session.close()
+
+
 async def test_false_endpoint_keeps_audio_for_merge(tmp_path):
     session, capture, _ = make_session(tmp_path, stt=SlowSTT())
     await session.start()
