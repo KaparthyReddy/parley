@@ -38,7 +38,14 @@ class EnergyVAD:
 
 
 class FrameVAD:
-    def __init__(self, aggressiveness: int = 2, backend: str | None = None) -> None:
+    def __init__(
+        self, aggressiveness: int | None = None, backend: str | None = None
+    ) -> None:
+        level = (
+            aggressiveness
+            if aggressiveness is not None
+            else int(os.getenv("PARLEY_VAD_AGGR", "3"))
+        )
         choice = (backend or os.getenv("PARLEY_VAD", "auto")).lower()
         self._impl = None
         self.backend = "energy"
@@ -46,7 +53,7 @@ class FrameVAD:
             try:
                 import webrtcvad
 
-                self._impl = webrtcvad.Vad(aggressiveness)
+                self._impl = webrtcvad.Vad(level)
                 self.backend = "webrtc"
             except Exception as exc:
                 logger.info("webrtcvad unavailable (%s), using energy VAD", exc)
