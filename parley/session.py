@@ -85,15 +85,19 @@ class InterviewSession:
         self._carry_ms = 0
         self._pending = b""
         self._pending_ms = 0
+        self._track_playback = False
+        self._playing = False
+        self._audio_sent = 0
         self._t_end: float | None = None
         self._started_at: datetime | None = None
         self._closed = False
         self._finished = False
         self._lock = asyncio.Lock()
 
-    async def start(self) -> None:
+    async def start(self, playback_ack: bool = False) -> None:
         if self.state is not State.IDLE:
             return
+        self._track_playback = playback_ack
         self.state = State.SPEAKING
         self._started_at = datetime.now(timezone.utc)
         await self._send(
@@ -122,6 +126,15 @@ class InterviewSession:
             elif event.type is TurnEventType.DISCARDED:
                 logger.info("blip discarded (%d ms of speech)", event.speech_ms)
 
+    async def on_playback_idle(self, count: int) -> None:
+        if not self._track_playback or count < self._audio_sent:
+            return
+        self._playing = False
+        if self._closed or self.state is not State.LISTENING or not self._pending:
+            return
+        logger.info("playback finished, answering queued speech")
+        await self._start_pending_turn()
+
     async def close(self) -> None:
         if self._closed:
             return
@@ -133,12 +146,31 @@ class InterviewSession:
         while self._task is not None and not self._task.done():
             await asyncio.gather(self._task, return_exceptions=True)
 
+    def _audible(self) -> bool:
+        if self.state is State.SPEAKING:
+            return True
+        return self._track_playback and self._playing
+
+    def _merge_pending(self) -> None:
+        if self._pending:
+            self._carry = self._pending + self._carry
+            self._carry_ms += self._pending_ms
+            self._pending = b""
+            self._pending_ms = 0
+
+    async def _start_pending_turn(self) -> None:
+        self._merge_pending()
+        self._t_end = self._clock()
+        await self._set_state(State.THINKING)
+        self._launch(self._guard(self._utterance_turn(self._carry, self._carry_ms)))
+
     async def _on_speech_start(self) -> None:
-        if self.state is State.SPEAKING and not self._barge_in:
-            logger.info("speech start while agent is speaking: not interrupting")
+        if self._audible() and not self._barge_in:
+            logger.info("speech start while the agent is audible: not interrupting")
             return
         logger.info("speech start (state=%s)", self.state.value)
         await self._send({"type": "user_speaking"})
+        self._playing = False
         if self.state in (State.SPEAKING, State.THINKING):
             logger.info("cancelling current task")
             await self._cancel_task()
@@ -150,7 +182,7 @@ class InterviewSession:
             await self._set_state(State.LISTENING)
 
     async def _on_speech_end(self, event: TurnEvent) -> None:
-        if self.state is State.SPEAKING and not self._barge_in:
+        if self._audible() and not self._barge_in:
             self._pending += event.pcm
             self._pending_ms += event.speech_ms
             logger.info(
@@ -160,6 +192,7 @@ class InterviewSession:
         logger.info("speech end (%d ms of speech)", event.speech_ms)
         if self._task is not None and not self._task.done():
             await self._cancel_task()
+        self._merge_pending()
         self._carry += event.pcm
         self._carry_ms += event.speech_ms
         self._t_end = self._clock()
@@ -227,14 +260,8 @@ class InterviewSession:
         if self.planner.state.finished:
             await self._finish("completed")
             return
-        if self._pending:
-            self._carry = self._pending
-            self._carry_ms = self._pending_ms
-            self._pending = b""
-            self._pending_ms = 0
-            self._t_end = self._clock()
-            await self._set_state(State.THINKING)
-            await self._utterance_turn(self._carry, self._carry_ms)
+        if self._pending and not (self._track_playback and self._playing):
+            await self._start_pending_turn()
             return
         await self._set_state(State.LISTENING)
 
@@ -337,5 +364,7 @@ class InterviewSession:
         async with self._lock:
             try:
                 await self._send_audio(data)
+                self._audio_sent += 1
+                self._playing = True
             except Exception as exc:
                 logger.debug("audio send failed: %s", exc)
