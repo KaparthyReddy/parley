@@ -11,7 +11,8 @@ Most voice-AI demos let the LLM improvise the whole call, so they drift, skip qu
 - **Parking lot.** Anything not in the fact sheet is never guessed. It is logged for the recruiter.
 - **Rubric-driven probes.** Follow-ups target only the rubric points the candidate has not covered.
 - **Time-aware.** Optional questions are dropped automatically when the interview runs long.
-- **Evidence report.** Transcript, rubric coverage, parked questions, skipped questions.
+- **Natural turn-taking.** Barge-in, patient endpointing that waits longer after long answers, and recovery when a pause was not the end of the answer.
+- **Evidence report.** Transcript, rubric coverage with the candidate's own words as evidence, parked questions, latency.
 - **Discloses it is an AI.** Always.
 
 ## Free stack
@@ -22,13 +23,9 @@ Most voice-AI demos let the LLM improvise the whole call, so they drift, skip qu
 | LLM | Groq Llama (free tier) |
 | TTS | edge-tts |
 | Server | FastAPI + WebSockets |
-| Client | Browser |
+| Client | Browser (Chrome, Edge, Safari) |
 
-Providers are pluggable, so local models (Ollama, faster-whisper, Piper) can replace any layer.
-
-## Interview scripts
-
-Interviews are YAML files in `interviews/`: persona, intro/outro, time budget, fact sheet, and questions with rubrics. See `interviews/sample_backend_engineer.yaml`.
+Providers are pluggable, so local models can replace any layer.
 
 ## Setup
 
@@ -47,9 +44,49 @@ Activate the virtual environment before installing:
 
 Copy `.env.example` to `.env` and add a free Groq API key from console.groq.com.
 
-## Status
+## Run
 
-Early prototype. Planner and script loader are done. Providers, audio pipeline and web client are in progress.
+Text mode:
+
+```
+python scripts/text_chat.py --debug
+```
+
+Voice mode:
+
+```
+python -m parley.main
+```
+
+Open http://127.0.0.1:8000, click Start, allow the microphone. Use headphones.
+
+Add `--mock` to either command to run with no API key and no network. Mock mode shows the flow but produces no audible speech.
+
+## Interview scripts
+
+Interviews are YAML files in `interviews/`: persona, intro and outro, time budget, fact sheet, and questions with rubrics. Point `INTERVIEW_FILE` in `.env` at another script to use it.
+
+## Reports
+
+Each interview writes a JSON and a Markdown report to `reports/`.
+
+## Load test
+
+Start the server with `python -m parley.main --mock`, then:
+
+```
+python scripts/load_test.py --clients 30 --turns 3
+```
+
+## Docs
+
+- `docs/ARCHITECTURE.md`
+- `docs/ROADMAP.md`
+
+## Honest limits
+
+- The free tiers have rate limits, so high-volume real calls need paid providers or local models. The server design is stateless per session and capped per process.
+- The prototype is browser-based. Phone calls need a paid telephony carrier.
 
 ## License
 
