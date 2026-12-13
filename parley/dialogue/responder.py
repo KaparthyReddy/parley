@@ -14,6 +14,7 @@ _SPLIT = re.compile(r"(?<=[.!?])\s+")
 
 ACKS = ["Thanks for sharing that.", "Got it.", "Okay, thank you.", "Understood."]
 SKIP_LINES = ["No problem, let's move on.", "That's fine, we'll move on."]
+UNHEARD_LINE = "I'm having trouble hearing you, so let's move on to the next question."
 HOLD_LINES = ["Sure, take your time.", "Of course, no rush."]
 PARK_LINES = [
     "That's a good question, and I don't have that detail. I'll pass it on to the recruiter.",
@@ -24,6 +25,22 @@ REDIRECT_LINES = [
     "Ha, fair enough. Let's get back to the interview.",
     "Interesting. Let me bring us back to my question.",
 ]
+DIDNT_CATCH_LINES = [
+    "Sorry, I didn't catch that. Could you say it again?",
+    "Sorry, could you repeat that?",
+]
+DIDNT_CATCH_RETRY = (
+    "Sorry, I'm still having trouble hearing you. "
+    "Could you try once more, a bit closer to your microphone?"
+)
+REFUSE_LINES = [
+    "I can't help with that, but I'm happy to keep going.",
+    "That's outside what I can discuss here. Let's continue.",
+]
+END_EARLY_LINE = (
+    "I'm going to end the interview here. The recruiter will review what we "
+    "covered and follow up. Thank you for your time."
+)
 
 
 def _clean(text: str) -> str:
@@ -84,8 +101,14 @@ class Responder:
         if kind is ActionType.WRAP_UP:
             yield _clean(self.script.outro)
             return
+        if kind is ActionType.END_EARLY:
+            yield END_EARLY_LINE
+            return
         if kind is ActionType.HOLD:
             yield self._pick(HOLD_LINES)
+            return
+        if kind is ActionType.DIDNT_CATCH:
+            yield DIDNT_CATCH_RETRY if action.attempt >= 2 else self._pick(DIDNT_CATCH_LINES)
             return
         if question is None:
             return
@@ -97,10 +120,13 @@ class Responder:
             yield await self._ack(candidate_text)
             yield question.text
         elif kind is ActionType.ACK_SKIP:
-            yield self._pick(SKIP_LINES)
+            yield UNHEARD_LINE if action.note == "unheard" else self._pick(SKIP_LINES)
             yield question.text
         elif kind is ActionType.REPEAT:
             yield "Sure."
+            yield question.text
+        elif kind is ActionType.REFUSE:
+            yield self._pick(REFUSE_LINES)
             yield question.text
         elif kind is ActionType.CLARIFY:
             instruction = (
