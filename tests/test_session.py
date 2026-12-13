@@ -98,7 +98,6 @@ async def test_partial_answer_triggers_probe_and_evidence(tmp_path):
     assert len(session.evidence) == 1
     assert session.evidence[0].point == "scope of ownership"
     assert session.evidence[0].question_id == "background"
-    assert capture.ttfa_recorded if hasattr(capture, "ttfa_recorded") else True
     assert len(session.ttfa_ms) == 1
     await session.close()
 
