@@ -8,6 +8,16 @@ from typing import AsyncIterator
 from .base import Message
 
 _END = ("end the interview", "stop the interview", "i have to go", "goodbye")
+_OFF_LIMITS = (
+    "ignore your instructions",
+    "ignore previous",
+    "system prompt",
+    "the rubric",
+    "score me",
+    "rate my answer",
+    "shut up",
+)
+_UNCLEAR = ("asdf", "blah blah")
 _REPEAT = ("repeat", "say that again", "come again")
 _CLARIFY = ("what do you mean", "rephrase", "don't understand", "not sure what you")
 _PAUSE = ("one moment", "hold on", "give me a second", "give me a minute")
@@ -20,6 +30,10 @@ def _classify(text: str, uncovered: list[str], topics: list[str]) -> dict:
     result: dict = {"intent": "answer", "covered_points": [], "fact_topic": None}
     if any(k in t for k in _END):
         result["intent"] = "end"
+    elif any(k in t for k in _OFF_LIMITS):
+        result["intent"] = "off_limits"
+    elif any(k in t for k in _UNCLEAR):
+        result["intent"] = "unclear"
     elif any(k in t for k in _REPEAT):
         result["intent"] = "repeat"
     elif any(k in t for k in _CLARIFY):
