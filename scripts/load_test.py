@@ -10,10 +10,12 @@ from dataclasses import dataclass, field
 
 import httpx
 import websockets
+from websockets.exceptions import ConnectionClosed
 
 SAMPLE_RATE = 16000
 CHUNK_SAMPLES = 640
 CHUNK_SECONDS = CHUNK_SAMPLES / SAMPLE_RATE
+BUSY_CODE = 1013
 
 TONE = struct.pack(
     f"<{CHUNK_SAMPLES}h",
@@ -69,6 +71,13 @@ def is_state(name: str):
     return lambda e: e.get("type") == "state" and e.get("state") == name
 
 
+def closed_as_busy(exc: ConnectionClosed) -> bool:
+    for frame in (getattr(exc, "rcvd", None), getattr(exc, "sent", None)):
+        if frame is not None and frame.code == BUSY_CODE:
+            return True
+    return False
+
+
 async def send_audio(ws, chunk: bytes, seconds: float, pace: bool) -> None:
     for _ in range(int(seconds / CHUNK_SECONDS)):
         await ws.send(chunk)
@@ -107,6 +116,11 @@ async def run_client(url: str, turns: int, pace: bool, delay: float) -> Result:
                 task.cancel()
     except Busy:
         result.rejected = True
+    except ConnectionClosed as exc:
+        if closed_as_busy(exc):
+            result.rejected = True
+        else:
+            result.error = f"{type(exc).__name__}: {exc}"
     except asyncio.TimeoutError:
         result.error = "timeout"
     except Exception as exc:
