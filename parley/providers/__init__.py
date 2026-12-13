@@ -1,4 +1,4 @@
-from .base import LLM, STT, TTS, Message, ProviderError
+from .base import LLM, STT, TTS, Message, ProviderError, Transcription
 from .mock import MockLLM, MockSTT, MockTTS
 
 __all__ = [
@@ -10,4 +10,5 @@ __all__ = [
     "MockSTT",
     "MockTTS",
     "ProviderError",
+    "Transcription",
 ]
