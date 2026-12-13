@@ -2,14 +2,27 @@ from __future__ import annotations
 
 import asyncio
 import io
+import logging
 import wave
 
 import httpx
 
 from ..config import Settings
-from .base import MAX_ATTEMPTS, RETRYABLE_STATUS, ProviderError, backoff_delay
+from .base import (
+    MAX_ATTEMPTS,
+    RETRYABLE_STATUS,
+    ProviderError,
+    Transcription,
+    backoff_delay,
+)
+
+logger = logging.getLogger(__name__)
 
 GROQ_BASE_URL = "https://api.groq.com/openai/v1"
+
+NO_SPEECH_MAX = 0.6
+LOGPROB_MIN = -1.0
+COMPRESSION_MAX = 2.4
 
 
 def pcm16_to_wav(pcm16: bytes, sample_rate: int) -> bytes:
@@ -22,8 +35,45 @@ def pcm16_to_wav(pcm16: bytes, sample_rate: int) -> bytes:
     return buffer.getvalue()
 
 
+def parse_transcription(payload: dict) -> Transcription:
+    segments = payload.get("segments")
+    if not isinstance(segments, list) or not segments:
+        return Transcription(text=(payload.get("text") or "").strip())
+    kept: list[str] = []
+    dropped = 0
+    worst_no_speech = 0.0
+    worst_logprob = 0.0
+    for segment in segments:
+        text = (segment.get("text") or "").strip()
+        if not text:
+            continue
+        no_speech = float(segment.get("no_speech_prob") or 0.0)
+        logprob = float(segment.get("avg_logprob") or 0.0)
+        compression = float(segment.get("compression_ratio") or 0.0)
+        worst_no_speech = max(worst_no_speech, no_speech)
+        worst_logprob = min(worst_logprob, logprob)
+        if (
+            no_speech > NO_SPEECH_MAX
+            or logprob < LOGPROB_MIN
+            or compression > COMPRESSION_MAX
+        ):
+            dropped += 1
+            continue
+        kept.append(text)
+    return Transcription(
+        text=" ".join(kept),
+        dropped_segments=dropped,
+        no_speech_prob=worst_no_speech,
+        avg_logprob=worst_logprob,
+    )
+
+
 class GroqSTT:
-    def __init__(self, settings: Settings) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
         key = settings.require_groq_key()
         self._model = settings.stt_model
         self._language = settings.stt_language
@@ -31,16 +81,17 @@ class GroqSTT:
             base_url=GROQ_BASE_URL,
             headers={"Authorization": f"Bearer {key}"},
             timeout=httpx.Timeout(30.0, connect=10.0),
+            transport=transport,
         )
 
-    async def transcribe(self, pcm16: bytes, sample_rate: int = 16000) -> str:
+    async def transcribe(self, pcm16: bytes, sample_rate: int = 16000) -> Transcription:
         if not pcm16:
-            return ""
+            return Transcription(text="")
         wav = pcm16_to_wav(pcm16, sample_rate)
         data = {
             "model": self._model,
             "language": self._language,
-            "response_format": "json",
+            "response_format": "verbose_json",
             "temperature": "0",
         }
         for attempt in range(MAX_ATTEMPTS):
@@ -56,7 +107,7 @@ class GroqSTT:
                 raise ProviderError(
                     f"groq stt {response.status_code}: {response.text[:300]}"
                 )
-            return (response.json().get("text") or "").strip()
+            return parse_transcription(response.json())
         raise ProviderError("groq stt: retries exhausted")
 
     async def aclose(self) -> None:
