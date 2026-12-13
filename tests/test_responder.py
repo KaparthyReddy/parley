@@ -100,3 +100,45 @@ async def test_sentence_splitter():
 
     out = await collect(_sentences(chunks()))
     assert out == ["Hello there.", "How are you?", "Fine"]
+
+
+async def test_didnt_catch_does_not_repeat_the_question():
+    script, question, responder = make()
+    out = await collect(
+        responder.respond(Action(ActionType.DIDNT_CATCH, question=question, attempt=1))
+    )
+    assert len(out) == 1
+    assert out[0] != question.text
+
+
+async def test_second_didnt_catch_mentions_microphone():
+    script, question, responder = make()
+    out = await collect(
+        responder.respond(Action(ActionType.DIDNT_CATCH, question=question, attempt=2))
+    )
+    assert "microphone" in out[0]
+
+
+async def test_refuse_then_resumes_question():
+    script, question, responder = make()
+    out = await collect(
+        responder.respond(Action(ActionType.REFUSE, question=question, resume=True))
+    )
+    assert len(out) == 2
+    assert out[-1] == question.text
+
+
+async def test_end_early_needs_no_question():
+    script, question, responder = make()
+    out = await collect(responder.respond(Action(ActionType.END_EARLY)))
+    assert len(out) == 1
+    assert "end the interview" in out[0]
+
+
+async def test_unheard_skip_line_is_honest():
+    script, question, responder = make()
+    nxt = script.questions[1]
+    action = Action(ActionType.ACK_SKIP, question=nxt, note="unheard")
+    out = await collect(responder.respond(action))
+    assert "trouble hearing" in out[0]
+    assert out[-1] == nxt.text
