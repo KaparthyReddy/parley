@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.staticfiles import StaticFiles
 
+from .audio.turn_detector import TurnConfig
 from .config import ROOT, load_settings
 from .dialogue.script import load_script
 from .providers.mock import MockLLM, MockSTT, MockTTS
@@ -29,12 +30,38 @@ def _number(value: object) -> float | None:
     return float(value)
 
 
+def _env_float(name: str, default: float) -> float:
+    try:
+        return float(os.getenv(name, str(default)))
+    except ValueError:
+        return default
+
+
+def _env_int(name: str, default: int) -> int:
+    try:
+        return int(os.getenv(name, str(default)))
+    except ValueError:
+        return default
+
+
 def create_app(mock: bool | None = None) -> FastAPI:
     use_mock = (
         mock if mock is not None else os.getenv("PARLEY_MOCK", "").lower() in TRUTHY
     )
     settings = load_settings()
     script = load_script(settings.interview_path)
+
+    silence_ms = int(_env_float("PARLEY_SILENCE_MS", 1200))
+    turn_config = TurnConfig(
+        base_silence_ms=silence_ms, patient_silence_ms=silence_ms + 600
+    )
+    session_options = dict(
+        turn_config=turn_config,
+        listen_timeout=_env_float("PARLEY_LISTEN_TIMEOUT", 20.0),
+        interject_timeout=_env_float("PARLEY_INTERJECT_TIMEOUT", 15.0),
+        max_idle=_env_int("PARLEY_MAX_IDLE", 3),
+        max_retries=_env_int("PARLEY_MAX_RETRIES", 3),
+    )
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -91,6 +118,7 @@ def create_app(mock: bool | None = None) -> FastAPI:
             ws.send_json,
             ws.send_bytes,
             report_dir=REPORT_DIR,
+            **session_options,
         )
         try:
             while True:
@@ -125,6 +153,8 @@ def create_app(mock: bool | None = None) -> FastAPI:
                     await session.on_confirm()
                 elif kind == "retry":
                     await session.on_retry()
+                elif kind == "choose":
+                    await session.on_choose(payload.get("option"))
                 elif kind == "interrupt":
                     await session.on_interrupt(_number(payload.get("progress")))
                 elif kind == "interrupt_cancel":
