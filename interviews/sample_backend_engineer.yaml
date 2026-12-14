@@ -29,6 +29,7 @@ facts:
 questions:
   - id: background
     text: To start, could you walk me through your background and what you've been working on recently?
+    difficulty: intro
     rubric:
       - current or most recent role
       - main technologies used
@@ -37,6 +38,7 @@ questions:
     est_seconds: 90
   - id: project_deep_dive
     text: Tell me about a backend system you built or significantly improved. What was the problem, and what did you do?
+    difficulty: hard
     rubric:
       - problem and context
       - their specific contribution
@@ -46,6 +48,7 @@ questions:
     est_seconds: 150
   - id: debugging
     text: Describe a production issue you had to debug. How did you track down the root cause?
+    difficulty: hard
     rubric:
       - how they investigated
       - root cause
@@ -54,6 +57,7 @@ questions:
     est_seconds: 120
   - id: scaling
     text: Suppose one of your endpoints suddenly gets ten times the traffic. What would you look at first?
+    difficulty: medium
     rubric:
       - measure before changing
       - caching or queueing
@@ -63,6 +67,7 @@ questions:
     est_seconds: 90
   - id: collaboration
     text: Tell me about a time you disagreed with a teammate on a technical decision. How did it play out?
+    difficulty: medium
     rubric:
       - the disagreement
       - how they handled it
@@ -71,6 +76,7 @@ questions:
     est_seconds: 90
   - id: logistics
     text: Last one. What's your notice period or earliest start date, and are you comfortable with a hybrid setup?
+    difficulty: intro
     rubric:
       - notice period or start date
       - work location flexibility
