@@ -16,14 +16,21 @@
     <section class="controls">
       <button id="start" type="button">Start interview</button>
       <button id="stop" type="button" disabled>End</button>
+      <button id="interrupt" type="button" disabled>Interrupt</button>
       <span id="state" class="pill" data-state="idle">Idle</span>
     </section>
-    <div class="meter"><div id="level"></div></div>
+    <section class="options">
+      <label><input type="checkbox" id="review" checked> Review my answer before sending</label>
+    </section>
+    <div class="mic">
+      <div class="meter"><div id="level"></div></div>
+      <span id="micStatus">Mic off</span>
+    </div>
     <p id="notice" role="status"></p>
     <section id="log" aria-live="polite"></section>
     <footer>
       <span id="latency"></span>
-      <span>Use headphones to avoid echo.</span>
+      <span>Interrupt works during the first half of the interviewer's message.</span>
     </footer>
   </main>
   <script src="/app.js"></script>
