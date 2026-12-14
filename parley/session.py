@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import logging
 import time
 import uuid
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
@@ -18,11 +20,11 @@ from .audio.turn_detector import (
     TurnEventType,
 )
 from .config import ROOT
-from .dialogue.planner import Action, Planner
+from .dialogue.planner import Action, Intent, Planner, PlannerState, Understanding
 from .dialogue.responder import Responder
-from .dialogue.script import InterviewScript
+from .dialogue.script import InterviewScript, Question
 from .dialogue.transcript import Turn
-from .dialogue.understanding import Understander
+from .dialogue.understanding import InterjectionKind, Understander
 from .providers.base import LLM, STT, TTS, Transcription
 from .report.writer import Evidence, build_report, write_report
 
@@ -31,13 +33,25 @@ logger = logging.getLogger(__name__)
 JsonSender = Callable[[dict], Awaitable[None]]
 AudioSender = Callable[[bytes], Awaitable[None]]
 
+INTERRUPT_LIMIT = 0.5
+
 
 class State(str, Enum):
     IDLE = "idle"
     LISTENING = "listening"
+    TRANSCRIBING = "transcribing"
+    REVIEW = "review"
     THINKING = "thinking"
     SPEAKING = "speaking"
     ENDED = "ended"
+
+
+@dataclass
+class Snapshot:
+    planner_state: PlannerState
+    candidate_text: str
+    history_len: int
+    evidence_len: int
 
 
 class InterviewSession:
@@ -53,7 +67,7 @@ class InterviewSession:
         vad: SpeechDetector | None = None,
         turn_config: TurnConfig | None = None,
         report_dir: str | Path | None = None,
-        barge_in: bool = False,
+        review: bool = False,
         min_rms: float = DEFAULT_MIN_RMS,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
@@ -73,7 +87,7 @@ class InterviewSession:
             logger.info("vad backend: %s", vad.backend)
         self._detector = TurnDetector(vad, turn_config)
         self._report_dir = Path(report_dir) if report_dir else ROOT / "reports"
-        self._barge_in = barge_in
+        self._review = review
         self._min_rms = min_rms
         self._clock = clock
         self.state = State.IDLE
@@ -81,11 +95,15 @@ class InterviewSession:
         self.evidence: list[Evidence] = []
         self.ttfa_ms: list[int] = []
         self.report_paths: tuple[Path, Path] | None = None
-        self._task: asyncio.Task | None = None
+        self._agent_task: asyncio.Task | None = None
+        self._work_task: asyncio.Task | None = None
         self._carry = b""
         self._carry_ms = 0
-        self._pending = b""
-        self._pending_ms = 0
+        self._draft = ""
+        self._interject = False
+        self._deferred_finish = False
+        self._snapshot: Snapshot | None = None
+        self._turn_no = 0
         self._track_playback = False
         self._playing = False
         self._audio_sent = 0
@@ -95,10 +113,12 @@ class InterviewSession:
         self._finished = False
         self._lock = asyncio.Lock()
 
-    async def start(self, playback_ack: bool = False) -> None:
+    async def start(self, playback_ack: bool = False, review: bool | None = None) -> None:
         if self.state is not State.IDLE:
             return
         self._track_playback = playback_ack
+        if review is not None:
+            self._review = review
         self.state = State.SPEAKING
         self._started_at = datetime.now(timezone.utc)
         await self._send(
@@ -108,14 +128,18 @@ class InterviewSession:
                 "title": self.script.title,
                 "company": self.script.company,
                 "role": self.script.role,
+                "review": self._review,
             }
         )
         action = self.planner.start()
         self._t_end = None
-        self._launch(self._guard(self._agent_turn(action, "")))
+        self._start_agent(action, "")
 
     async def on_audio(self, data: bytes) -> None:
         if self._closed or self.state in (State.IDLE, State.ENDED):
+            return
+        if self.state is State.THINKING or self._audible():
+            self._detector.reset()
             return
         for event in self._detector.feed(data):
             if self.state is State.ENDED:
@@ -131,80 +155,111 @@ class InterviewSession:
         if not self._track_playback or count < self._audio_sent:
             return
         self._playing = False
-        if self._closed or self.state is not State.LISTENING or not self._pending:
+
+    async def on_confirm(self) -> None:
+        if self.state is not State.REVIEW or not self._draft:
             return
-        logger.info("playback finished, answering queued speech")
-        await self._start_pending_turn()
+        text = self._draft
+        self._draft = ""
+        self._carry = b""
+        self._carry_ms = 0
+        await self._set_state(State.THINKING)
+        self._launch_work(self._commit(text))
+
+    async def on_retry(self) -> None:
+        if self.state not in (State.REVIEW, State.LISTENING, State.TRANSCRIBING):
+            return
+        await self._cancel_work()
+        self._carry = b""
+        self._carry_ms = 0
+        self._draft = ""
+        self._detector.reset()
+        await self._send({"type": "draft_cleared"})
+        await self._set_state(State.LISTENING)
+
+    async def on_interrupt(self, progress: float | None = None) -> None:
+        if self._interject:
+            return
+        too_late = progress is not None and progress >= INTERRUPT_LIMIT
+        possible = (
+            not self._closed
+            and self.state in (State.SPEAKING, State.LISTENING)
+            and (self._agent_running() or (self._track_playback and self._playing))
+        )
+        if too_late or not possible:
+            await self._send({"type": "interject_end", "result": "denied"})
+            return
+        self._interject = True
+        self._carry = b""
+        self._carry_ms = 0
+        self._draft = ""
+        self._detector.reset()
+        await self._set_state(State.LISTENING)
+        await self._send({"type": "interject", "active": True})
+
+    async def on_interrupt_cancel(self) -> None:
+        if not self._interject:
+            return
+        await self._cancel_work()
+        self._detector.reset()
+        await self._end_interject("resume")
 
     async def close(self) -> None:
         if self._closed:
             return
         self._closed = True
-        await self._cancel_task()
+        await self._cancel_work()
+        await self._cancel_agent()
         status = self._final_status() if self.planner.state.finished else "incomplete"
         await self._finish(status)
 
     async def wait_idle(self) -> None:
-        while self._task is not None and not self._task.done():
-            await asyncio.gather(self._task, return_exceptions=True)
+        while True:
+            tasks = [
+                t
+                for t in (self._work_task, self._agent_task)
+                if t is not None and not t.done()
+            ]
+            if not tasks:
+                return
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     def _final_status(self) -> str:
         return "terminated" if self.planner.state.terminated else "completed"
 
     def _audible(self) -> bool:
+        if self._interject:
+            return False
         if self.state is State.SPEAKING:
             return True
         return self._track_playback and self._playing
 
-    def _merge_pending(self) -> None:
-        if self._pending:
-            self._carry = self._pending + self._carry
-            self._carry_ms += self._pending_ms
-            self._pending = b""
-            self._pending_ms = 0
-
-    async def _start_pending_turn(self) -> None:
-        self._merge_pending()
-        self._t_end = self._clock()
-        await self._set_state(State.THINKING)
-        self._launch(self._guard(self._utterance_turn(self._carry, self._carry_ms)))
+    def _agent_running(self) -> bool:
+        task = self._agent_task
+        return (
+            task is not None
+            and not task.done()
+            and task is not asyncio.current_task()
+        )
 
     async def _on_speech_start(self) -> None:
-        if self._audible() and not self._barge_in:
-            logger.info("speech start while the agent is audible: not interrupting")
-            return
-        logger.info("speech start (state=%s)", self.state.value)
-        await self._send({"type": "user_speaking"})
-        self._playing = False
-        if self.state in (State.SPEAKING, State.THINKING):
-            logger.info("cancelling current task")
-            await self._cancel_task()
-            if self.state is State.ENDED:
-                return
-            if self.planner.state.finished:
-                await self._finish(self._final_status())
-                return
+        if self.state is State.TRANSCRIBING:
+            await self._cancel_work()
+        elif self.state is State.REVIEW:
+            await self._send({"type": "draft_pending"})
+        if self.state is not State.LISTENING:
             await self._set_state(State.LISTENING)
+        await self._send({"type": "user_speaking"})
 
     async def _on_speech_end(self, event: TurnEvent) -> None:
-        if self._audible() and not self._barge_in:
-            self._pending += event.pcm
-            self._pending_ms += event.speech_ms
-            logger.info(
-                "queued %d ms of speech until the agent finishes", self._pending_ms
-            )
-            return
         logger.info("speech end (%d ms of speech)", event.speech_ms)
-        if self._task is not None and not self._task.done():
-            await self._cancel_task()
-        self._merge_pending()
         self._carry += event.pcm
         self._carry_ms += event.speech_ms
-        self._t_end = self._clock()
-        await self._set_state(State.THINKING)
-        self._launch(self._guard(self._utterance_turn(self._carry, self._carry_ms)))
+        await self._set_state(State.TRANSCRIBING)
+        self._launch_work(self._transcribe())
 
-    async def _utterance_turn(self, pcm: bytes, speech_ms: int) -> None:
+    async def _transcribe(self) -> None:
+        pcm, speech_ms = self._carry, self._carry_ms
         result = await self.stt.transcribe(pcm)
         if isinstance(result, Transcription):
             raw = result.text
@@ -225,33 +280,169 @@ class InterviewSession:
             logger.info("dropped (%s)", reason)
             self._carry = b""
             self._carry_ms = 0
+            self._draft = ""
+            await self._send({"type": "draft_cleared"})
             await self._set_state(State.LISTENING)
             return
+        if self._review:
+            self._draft = text
+            await self._set_state(State.REVIEW)
+            await self._send(
+                {"type": "draft", "text": text, "interjection": self._interject}
+            )
+            return
+        self._carry = b""
+        self._carry_ms = 0
+        await self._set_state(State.THINKING)
+        await self._commit(text)
+
+    async def _commit(self, text: str) -> None:
+        self._t_end = self._clock()
+        if self._interject:
+            await self._interjection_turn(text)
+        else:
+            await self._answer_turn(text)
+
+    async def _answer_turn(
+        self, text: str, *, shown: str | None = None, added: bool = False
+    ) -> None:
         question = self.planner.current
         if question is None:
             await self._finish(self._final_status())
             return
+        snapshot = Snapshot(
+            copy.deepcopy(self.planner.state),
+            text,
+            len(self.history),
+            len(self.evidence),
+        )
         understanding = await self.understander.understand(
             text, question, self.planner.uncovered(question), self.history
         )
+        await self._apply(
+            question, text, understanding, snapshot, shown=shown, added=added
+        )
+
+    async def _apply(
+        self,
+        question: Question,
+        text: str,
+        understanding: Understanding,
+        snapshot: Snapshot | None,
+        *,
+        shown: str | None = None,
+        added: bool = False,
+    ) -> None:
         logger.info(
             "intent=%s covered=%s fact_topic=%s",
             understanding.intent.value,
             understanding.covered_points,
             understanding.fact_topic,
         )
-        self._carry = b""
-        self._carry_ms = 0
         self.history.append(Turn("candidate", text))
         for point in understanding.covered_points:
             self.evidence.append(Evidence(question.id, point, text))
+        self._snapshot = snapshot if understanding.intent is Intent.ANSWER else None
         action = self.planner.next(understanding)
         logger.info("action=%s", action.type.value)
-        await self._send({"type": "transcript", "speaker": "candidate", "text": text})
-        await self._agent_turn(action, text)
+        await self._send(
+            {
+                "type": "transcript",
+                "speaker": "candidate",
+                "text": shown if shown is not None else text,
+                "added": added,
+            }
+        )
+        self._start_agent(action, text)
+
+    async def _interjection_turn(self, text: str) -> None:
+        snapshot = self._snapshot
+        question = self.planner.current
+        if question is None:
+            index = snapshot.planner_state.index if snapshot else len(self.script.questions) - 1
+            question = self.script.questions[min(index, len(self.script.questions) - 1)]
+        previous = snapshot.candidate_text if snapshot else ""
+        result = await self.understander.interject(
+            text, question, previous, self.history
+        )
+        logger.info(
+            "interjection=%s fact_topic=%s", result.kind.value, result.fact_topic
+        )
+        kind = result.kind
+
+        if kind is InterjectionKind.IGNORE:
+            await self._send(
+                {
+                    "type": "transcript",
+                    "speaker": "candidate",
+                    "text": text,
+                    "ignored": True,
+                }
+            )
+            await self._end_interject("resume")
+            return
+
+        await self._cancel_agent()
+        self._deferred_finish = False
+
+        if kind is InterjectionKind.ADDITION:
+            if snapshot is not None:
+                self._restore(snapshot)
+                await self._end_interject("revise")
+                combined = f"{snapshot.candidate_text} {text}".strip()
+                await self._answer_turn(combined, shown=text, added=True)
+            else:
+                await self._end_interject("replace")
+                await self._answer_turn(text)
+            return
+
+        await self._end_interject("replace")
+        current = self.planner.current
+        if current is None:
+            await self._finish(self._final_status())
+            return
+        understanding = Understanding(
+            Intent(kind.value), fact_topic=result.fact_topic, utterance=text
+        )
+        await self._apply(current, text, understanding, None)
+
+    def _restore(self, snapshot: Snapshot) -> None:
+        self.planner.state = copy.deepcopy(snapshot.planner_state)
+        del self.history[snapshot.history_len :]
+        del self.evidence[snapshot.evidence_len :]
+        self._snapshot = None
+
+    async def _end_interject(self, result: str) -> None:
+        if not self._interject:
+            return
+        self._interject = False
+        self._carry = b""
+        self._carry_ms = 0
+        self._draft = ""
+        await self._send({"type": "interject_end", "result": result})
+        if result != "resume":
+            return
+        if self._deferred_finish:
+            self._deferred_finish = False
+            await self._finish(self._final_status())
+            return
+        if self.state is not State.ENDED:
+            await self._set_state(
+                State.SPEAKING if self._agent_running() else State.LISTENING
+            )
+
+    def _start_agent(self, action: Action, candidate_text: str) -> None:
+        task = asyncio.ensure_future(
+            self._guard(self._agent_turn(action, candidate_text))
+        )
+        task.add_done_callback(self._log_task)
+        self._agent_task = task
 
     async def _agent_turn(self, action: Action, candidate_text: str) -> None:
-        await self._set_state(State.SPEAKING)
+        self._turn_no += 1
+        turn = self._turn_no
+        if not self._interject:
+            await self._set_state(State.SPEAKING)
         spoken: list[str] = []
         interrupted = False
         first = True
@@ -263,7 +454,14 @@ class InterviewSession:
                 if first:
                     first = False
                     await self._record_ttfa()
-                await self._send({"type": "agent_text", "text": sentence})
+                await self._send(
+                    {
+                        "type": "agent_text",
+                        "text": sentence,
+                        "audio": bool(audio),
+                        "turn": turn,
+                    }
+                )
                 if audio:
                     await self._send_bytes(audio)
                 spoken.append(sentence)
@@ -276,13 +474,15 @@ class InterviewSession:
                 if interrupted:
                     text += " [interrupted]"
                 self.history.append(Turn("interviewer", text))
+        await self._send({"type": "agent_turn_end", "turn": turn})
         if self.planner.state.finished:
+            if self._interject:
+                self._deferred_finish = True
+                return
             await self._finish(self._final_status())
             return
-        if self._pending and not (self._track_playback and self._playing):
-            await self._start_pending_turn()
-            return
-        await self._set_state(State.LISTENING)
+        if not self._interject:
+            await self._set_state(State.LISTENING)
 
     async def _record_ttfa(self) -> None:
         if self._t_end is None:
@@ -327,10 +527,13 @@ class InterviewSession:
             logger.info("report written: %s", report_name)
         await self._send({"type": "ended", "status": status, "report": report_name})
 
-    def _launch(self, coro: Awaitable[None]) -> None:
-        task = asyncio.ensure_future(coro)
+    def _launch_work(self, coro: Awaitable[None]) -> None:
+        old = self._work_task
+        if old is not None and not old.done() and old is not asyncio.current_task():
+            old.cancel()
+        task = asyncio.ensure_future(self._guard(coro))
         task.add_done_callback(self._log_task)
-        self._task = task
+        self._work_task = task
 
     @staticmethod
     def _log_task(task: asyncio.Task) -> None:
@@ -349,6 +552,7 @@ class InterviewSession:
             logger.exception("turn failed")
             self._carry = b""
             self._carry_ms = 0
+            self._draft = ""
             await self._send(
                 {
                     "type": "error",
@@ -356,13 +560,26 @@ class InterviewSession:
                     "detail": str(exc)[:200],
                 }
             )
-            if self.state is not State.ENDED:
+            await self._send({"type": "draft_cleared"})
+            if self.state is State.ENDED:
+                return
+            if self._interject:
+                await self._end_interject("resume")
+                return
+            if not self._agent_running():
                 await self._set_state(State.LISTENING)
 
-    async def _cancel_task(self) -> None:
-        task = self._task
-        self._task = None
-        if task is not None and not task.done():
+    async def _cancel_work(self) -> None:
+        task = self._work_task
+        self._work_task = None
+        if task is not None and not task.done() and task is not asyncio.current_task():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    async def _cancel_agent(self) -> None:
+        task = self._agent_task
+        self._agent_task = None
+        if task is not None and not task.done() and task is not asyncio.current_task():
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
 
