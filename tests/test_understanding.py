@@ -5,7 +5,7 @@ import pytest
 from parley.dialogue.planner import Intent
 from parley.dialogue.script import load_script
 from parley.dialogue.transcript import Turn
-from parley.dialogue.understanding import Understander
+from parley.dialogue.understanding import InterjectionKind, Understander
 from parley.providers.mock import MockLLM
 
 SAMPLE = (
@@ -25,7 +25,7 @@ class BrokenLLM:
 
 class JunkLLM:
     async def complete(self, messages, **kwargs):
-        return '{"intent": "nonsense", "covered_points": ["x"], "fact_topic": "y"}'
+        return '{"intent": "nonsense", "covered_points": ["x"], "fact_topic": "y", "kind": "nonsense"}'
 
 
 class TextLLM:
@@ -141,3 +141,44 @@ async def test_covered_points_only_kept_for_answers():
     result = await understander.understand("hello", question, question.rubric, history)
     assert result.intent is Intent.TANGENT
     assert result.covered_points == []
+
+
+async def test_interjection_compliment_is_ignored():
+    script, question, history = setup()
+    understander = Understander(MockLLM(), script)
+    result = await understander.interject(
+        "Nice voice by the way", question, "I build APIs", history
+    )
+    assert result.kind is InterjectionKind.IGNORE
+
+
+async def test_interjection_addition():
+    script, question, history = setup()
+    understander = Understander(MockLLM(), script)
+    result = await understander.interject(
+        "Also I forgot to mention a migration", question, "I build APIs", history
+    )
+    assert result.kind is InterjectionKind.ADDITION
+
+
+async def test_interjection_question_maps_topic():
+    script, question, history = setup()
+    understander = Understander(MockLLM(), script)
+    result = await understander.interject("What's the tech stack?", question, "", history)
+    assert result.kind is InterjectionKind.ASK_FACT
+    assert result.fact_topic == "tech stack"
+
+
+async def test_interjection_invalid_json_defaults_to_ignore():
+    script, question, history = setup()
+    understander = Understander(TextLLM(), script)
+    result = await understander.interject("hello", question, "", history)
+    assert result.kind is InterjectionKind.IGNORE
+
+
+async def test_interjection_junk_kind_defaults_to_ignore():
+    script, question, history = setup()
+    understander = Understander(JunkLLM(), script)
+    result = await understander.interject("hello", question, "", history)
+    assert result.kind is InterjectionKind.IGNORE
+    assert result.fact_topic is None
