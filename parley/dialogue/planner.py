@@ -40,6 +40,9 @@ class ActionType(str, Enum):
     REFUSE = "refuse"
     END_EARLY = "end_early"
     WRAP_UP = "wrap_up"
+    NO_INPUT = "no_input"
+    TECH_HELP = "tech_help"
+    ABANDON = "abandon"
 
 
 @dataclass
@@ -82,6 +85,7 @@ class PlannerState:
     tangents: int = 0
     off_limits: int = 0
     terminated: bool = False
+    abandoned: bool = False
     finished: bool = False
 
 
@@ -121,6 +125,11 @@ class Planner:
         if question is None:
             return self._finish()
         return Action(ActionType.GREET, question=question)
+
+    def abandon(self) -> Action:
+        self.state.abandoned = True
+        self._finish()
+        return Action(ActionType.ABANDON)
 
     def next(self, understanding: Understanding) -> Action:
         if self.state.finished:
@@ -204,6 +213,7 @@ class Planner:
             "elapsed_seconds": round(self.elapsed(), 1),
             "finished": state.finished,
             "terminated": state.terminated,
+            "abandoned": state.abandoned,
             "asked": list(state.asked),
             "covered": {k: sorted(v) for k, v in state.covered.items()},
             "uncovered": {
