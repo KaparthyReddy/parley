@@ -104,6 +104,7 @@ class InterviewSession:
         max_idle: int = 3,
         max_retries: int = 3,
         auto_send_delay: float = 1.0,
+        question_timeouts: bool = True,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.script = script
@@ -129,6 +130,7 @@ class InterviewSession:
         self._max_idle = max(1, max_idle)
         self._max_retries = max(0, max_retries)
         self._auto_send_delay = auto_send_delay
+        self._question_timeouts = question_timeouts
         self._clock = clock
         self.state = State.IDLE
         self.history: list[Turn] = []
@@ -311,11 +313,7 @@ class InterviewSession:
             await asyncio.gather(*tasks, return_exceptions=True)
 
     def _final_status(self) -> str:
-        if self.planner.state.terminated:
-            return "terminated"
-        if self.planner.state.abandoned:
-            return "abandoned"
-        return "completed"
+        return "terminated" if self.planner.state.terminated else "completed"
 
     def _audible(self) -> bool:
         if self._interject:
@@ -332,12 +330,23 @@ class InterviewSession:
             and task is not asyncio.current_task()
         )
 
+    def _window_seconds(self) -> float:
+        if self._interject:
+            return self._interject_timeout
+        base = self._listen_timeout
+        question = self.planner.current
+        if self._question_timeouts and question is not None and question.think_seconds:
+            base = float(question.think_seconds)
+        if self._strikes > 0:
+            base = min(base, self._listen_timeout)
+        return base
+
     async def _open_window(self, *, fresh: bool) -> None:
         if self._closed or self.state is State.ENDED:
             return
         self._window_open = True
         self._detector.reset()
-        base = self._interject_timeout if self._interject else self._listen_timeout
+        base = self._window_seconds()
         remaining = 0.0
         if base > 0:
             if fresh or self._deadline is None:
@@ -380,7 +389,7 @@ class InterviewSession:
     def _rearm_timer(self) -> None:
         if not self._window_open:
             return
-        base = self._interject_timeout if self._interject else self._listen_timeout
+        base = self._window_seconds()
         if base <= 0 or self._deadline is None:
             return
         remaining = max(self._deadline - self._clock(), min(MIN_REARM_S, base))
@@ -397,13 +406,19 @@ class InterviewSession:
         if self._interject:
             await self._end_interject("resume", reason="timeout")
             return
-        self._strikes += 1
-        logger.info("listen timeout (strike %d of %d)", self._strikes, self._max_idle)
         await self._close_window()
         self._t_end = None
-        if self._strikes >= self._max_idle:
+        if self.planner.remaining() <= 0:
             await self._send({"type": "prompt_cleared"})
-            self._start_agent(self.planner.abandon(), "")
+            self._start_agent(self.planner.time_up(), "")
+            return
+        self._strikes += 1
+        logger.info("listen timeout (strike %d of %d)", self._strikes, self._max_idle)
+        if self._strikes >= self._max_idle:
+            self._strikes = 0
+            self.history.append(Turn("candidate", "[no response]"))
+            await self._send({"type": "prompt_cleared"})
+            self._start_agent(self.planner.defer_current(), "")
             return
         message = NO_INPUT_MESSAGES[min(self._strikes, len(NO_INPUT_MESSAGES)) - 1]
         await self._send(
