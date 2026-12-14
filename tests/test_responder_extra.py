@@ -19,11 +19,12 @@ async def collect(generator):
 
 def make():
     script = load_script(SAMPLE)
-    return script.questions[0], Responder(MockLLM(), script, rng=random.Random(0))
+    return script, Responder(MockLLM(), script, rng=random.Random(0))
 
 
 async def test_no_input_lines_escalate():
-    question, responder = make()
+    script, responder = make()
+    question = script.questions[0]
     first = await collect(
         responder.respond(Action(ActionType.NO_INPUT, question=question, attempt=1))
     )
@@ -35,14 +36,38 @@ async def test_no_input_lines_escalate():
 
 
 async def test_tech_help_points_at_the_microphone():
-    question, responder = make()
+    script, responder = make()
     out = await collect(
-        responder.respond(Action(ActionType.TECH_HELP, question=question))
+        responder.respond(Action(ActionType.TECH_HELP, question=script.questions[0]))
     )
     assert len(out) == 1 and "microphone" in out[0]
 
 
-async def test_abandon_line_ends_the_interview():
-    question, responder = make()
-    out = await collect(responder.respond(Action(ActionType.ABANDON)))
-    assert len(out) == 1 and "end the interview here" in out[0]
+async def test_silent_skip_promises_to_return_to_the_question():
+    script, responder = make()
+    nxt = script.questions[1]
+    action = Action(ActionType.ACK_SKIP, question=nxt, note="silent")
+    out = await collect(responder.respond(action))
+    assert "come back to that question at the end" in out[0]
+    assert out[-1] == nxt.text
+
+
+async def test_revisit_introduces_the_question_again():
+    script, responder = make()
+    question = script.questions[0]
+    first = await collect(
+        responder.respond(Action(ActionType.REVISIT, question=question, note="first"))
+    )
+    nxt = await collect(
+        responder.respond(Action(ActionType.REVISIT, question=question, note="next"))
+    )
+    assert "Before we wrap up" in first[0] and first[-1] == question.text
+    assert "go back to" in nxt[0] and nxt[-1] == question.text
+
+
+async def test_time_up_adds_a_closing_line_before_the_outro():
+    script, responder = make()
+    out = await collect(responder.respond(Action(ActionType.WRAP_UP, note="time_up")))
+    assert "end of our time" in out[0]
+    assert out[-1] == " ".join(script.outro.split())
+    assert len(out) == 2
