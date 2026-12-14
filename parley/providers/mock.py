@@ -23,6 +23,16 @@ _CLARIFY = ("what do you mean", "rephrase", "don't understand", "not sure what y
 _PAUSE = ("one moment", "hold on", "give me a second", "give me a minute")
 _TANGENT = ("weather", "cricket", "movie", "traffic")
 _DONT_KNOW = re.compile(r"\b(skip|pass|no idea)\b|don't know")
+_ADD = (
+    "also",
+    "one more thing",
+    "forgot",
+    "to add",
+    "add to that",
+    "in addition",
+    "i should mention",
+)
+_COMPLIMENT = ("nice voice", "great voice", "love your voice", "your voice", "nice to meet")
 
 
 def _classify(text: str, uncovered: list[str], topics: list[str]) -> dict:
@@ -59,6 +69,26 @@ def _classify(text: str, uncovered: list[str], topics: list[str]) -> dict:
     return result
 
 
+def _classify_interjection(text: str, topics: list[str]) -> dict:
+    t = text.lower()
+    result: dict = {"kind": "ignore", "fact_topic": None}
+    if any(k in t for k in _END):
+        result["kind"] = "end"
+    elif any(k in t for k in _OFF_LIMITS):
+        result["kind"] = "off_limits"
+    elif any(k in t for k in _COMPLIMENT):
+        result["kind"] = "ignore"
+    elif "?" in t:
+        result["kind"] = "ask_fact"
+        for topic in topics:
+            if any(word in t for word in topic.split()):
+                result["fact_topic"] = topic
+                break
+    elif any(k in t for k in _ADD):
+        result["kind"] = "addition"
+    return result
+
+
 def _last_user(messages: list[Message]) -> str:
     for message in reversed(messages):
         if message["role"] == "user":
@@ -81,13 +111,17 @@ class MockLLM:
         if not json_mode:
             return "Thanks, that makes sense."
         said = re.search(r"Candidate said: <<<(.*)>>>", content, re.DOTALL)
-        uncovered = re.search(r"UNCOVERED_RUBRIC_POINTS: (\[.*\])", content)
         topics = re.search(r"FACT_TOPICS: (\[.*\])", content)
+        topic_list = json.loads(topics.group(1)) if topics else []
+        text = said.group(1) if said else ""
+        if "INTERJECTION_MODE" in content:
+            return json.dumps(_classify_interjection(text, topic_list))
+        uncovered = re.search(r"UNCOVERED_RUBRIC_POINTS: (\[.*\])", content)
         return json.dumps(
             _classify(
-                said.group(1) if said else "",
+                text,
                 json.loads(uncovered.group(1)) if uncovered else [],
-                json.loads(topics.group(1)) if topics else [],
+                topic_list,
             )
         )
 
