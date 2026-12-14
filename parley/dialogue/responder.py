@@ -14,7 +14,17 @@ _SPLIT = re.compile(r"(?<=[.!?])\s+")
 
 ACKS = ["Thanks for sharing that.", "Got it.", "Okay, thank you.", "Understood."]
 SKIP_LINES = ["No problem, let's move on.", "That's fine, we'll move on."]
-UNHEARD_LINE = "I'm having trouble hearing you, so let's move on to the next question."
+UNHEARD_LINE = (
+    "I'm having trouble hearing you, so let's move on. "
+    "I'll come back to that question at the end."
+)
+SILENT_LINE = (
+    "I'm not hearing a response, so let's move on. "
+    "I'll come back to that question at the end."
+)
+REVISIT_FIRST = "Before we wrap up, there's a question I didn't get an answer to earlier."
+REVISIT_NEXT = "There's one more I'd like to go back to."
+TIME_UP_LINE = "We've reached the end of our time for today."
 HOLD_LINES = ["Sure, take your time.", "Of course, no rush."]
 PARK_LINES = [
     "That's a good question, and I don't have that detail. I'll pass it on to the recruiter.",
@@ -48,10 +58,6 @@ NO_INPUT_LINES = [
 TECH_HELP_LINE = (
     "No problem. Please check that your microphone is connected and allowed in your "
     "browser. Take your time, and I'll be listening."
-)
-ABANDON_LINE = (
-    "I haven't been able to hear from you, so I'll end the interview here. "
-    "The recruiter will follow up. Thank you for your time."
 )
 
 
@@ -111,13 +117,12 @@ class Responder:
         question = action.question
 
         if kind is ActionType.WRAP_UP:
+            if action.note == "time_up":
+                yield TIME_UP_LINE
             yield _clean(self.script.outro)
             return
         if kind is ActionType.END_EARLY:
             yield END_EARLY_LINE
-            return
-        if kind is ActionType.ABANDON:
-            yield ABANDON_LINE
             return
         if kind is ActionType.NO_INPUT:
             yield NO_INPUT_LINES[0 if action.attempt <= 1 else 1]
@@ -141,7 +146,15 @@ class Responder:
             yield await self._ack(candidate_text)
             yield question.text
         elif kind is ActionType.ACK_SKIP:
-            yield UNHEARD_LINE if action.note == "unheard" else self._pick(SKIP_LINES)
+            if action.note == "unheard":
+                yield UNHEARD_LINE
+            elif action.note == "silent":
+                yield SILENT_LINE
+            else:
+                yield self._pick(SKIP_LINES)
+            yield question.text
+        elif kind is ActionType.REVISIT:
+            yield REVISIT_NEXT if action.note == "next" else REVISIT_FIRST
             yield question.text
         elif kind is ActionType.REPEAT:
             yield "Sure."
