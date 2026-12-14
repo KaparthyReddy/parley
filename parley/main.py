@@ -23,11 +23,16 @@ MAX_SESSIONS = int(os.getenv("MAX_SESSIONS", "50"))
 TRUTHY = {"1", "true", "yes"}
 
 
+def _number(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)
+
+
 def create_app(mock: bool | None = None) -> FastAPI:
     use_mock = (
         mock if mock is not None else os.getenv("PARLEY_MOCK", "").lower() in TRUTHY
     )
-    barge_in = os.getenv("PARLEY_BARGE_IN", "").lower() in TRUTHY
     settings = load_settings()
     script = load_script(settings.interview_path)
 
@@ -56,7 +61,6 @@ def create_app(mock: bool | None = None) -> FastAPI:
             "status": "ok",
             "active_sessions": app.state.active,
             "mock": use_mock,
-            "barge_in": barge_in,
         }
 
     @app.get("/api/interview")
@@ -87,7 +91,6 @@ def create_app(mock: bool | None = None) -> FastAPI:
             ws.send_json,
             ws.send_bytes,
             report_dir=REPORT_DIR,
-            barge_in=barge_in,
         )
         try:
             while True:
@@ -109,11 +112,23 @@ def create_app(mock: bool | None = None) -> FastAPI:
                     continue
                 kind = payload.get("type")
                 if kind == "start":
-                    await session.start(playback_ack=bool(payload.get("playback_ack")))
+                    review = payload.get("review")
+                    await session.start(
+                        playback_ack=bool(payload.get("playback_ack")),
+                        review=review if isinstance(review, bool) else None,
+                    )
                 elif kind == "playback_idle":
                     count = payload.get("count")
                     if isinstance(count, int) and not isinstance(count, bool):
                         await session.on_playback_idle(count)
+                elif kind == "confirm":
+                    await session.on_confirm()
+                elif kind == "retry":
+                    await session.on_retry()
+                elif kind == "interrupt":
+                    await session.on_interrupt(_number(payload.get("progress")))
+                elif kind == "interrupt_cancel":
+                    await session.on_interrupt_cancel()
                 elif kind == "stop":
                     break
         except WebSocketDisconnect:
