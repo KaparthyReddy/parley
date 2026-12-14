@@ -41,6 +41,18 @@ END_EARLY_LINE = (
     "I'm going to end the interview here. The recruiter will review what we "
     "covered and follow up. Thank you for your time."
 )
+NO_INPUT_LINES = [
+    "Sorry, I didn't catch anything. You can try again, or choose an option on your screen.",
+    "I still can't hear you. Please check your microphone, or choose an option on your screen.",
+]
+TECH_HELP_LINE = (
+    "No problem. Please check that your microphone is connected and allowed in your "
+    "browser. Take your time, and I'll be listening."
+)
+ABANDON_LINE = (
+    "I haven't been able to hear from you, so I'll end the interview here. "
+    "The recruiter will follow up. Thank you for your time."
+)
 
 
 def _clean(text: str) -> str:
@@ -103,6 +115,15 @@ class Responder:
             return
         if kind is ActionType.END_EARLY:
             yield END_EARLY_LINE
+            return
+        if kind is ActionType.ABANDON:
+            yield ABANDON_LINE
+            return
+        if kind is ActionType.NO_INPUT:
+            yield NO_INPUT_LINES[0 if action.attempt <= 1 else 1]
+            return
+        if kind is ActionType.TECH_HELP:
+            yield TECH_HELP_LINE
             return
         if kind is ActionType.HOLD:
             yield self._pick(HOLD_LINES)
