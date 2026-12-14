@@ -42,7 +42,7 @@ class ActionType(str, Enum):
     WRAP_UP = "wrap_up"
     NO_INPUT = "no_input"
     TECH_HELP = "tech_help"
-    ABANDON = "abandon"
+    REVISIT = "revisit"
 
 
 @dataclass
@@ -80,12 +80,17 @@ class PlannerState:
     asked: list[str] = field(default_factory=list)
     declined: list[str] = field(default_factory=list)
     unheard: list[str] = field(default_factory=list)
+    deferred: list[str] = field(default_factory=list)
+    revisit_queue: list[str] = field(default_factory=list)
+    revisited: list[str] = field(default_factory=list)
+    no_response: list[str] = field(default_factory=list)
+    revisiting: bool = False
     skipped_time: list[str] = field(default_factory=list)
     parked: list[ParkedQuestion] = field(default_factory=list)
     tangents: int = 0
     off_limits: int = 0
     terminated: bool = False
-    abandoned: bool = False
+    time_up: bool = False
     finished: bool = False
 
 
@@ -126,10 +131,15 @@ class Planner:
             return self._finish()
         return Action(ActionType.GREET, question=question)
 
-    def abandon(self) -> Action:
-        self.state.abandoned = True
-        self._finish()
-        return Action(ActionType.ABANDON)
+    def defer_current(self) -> Action:
+        question = self.current
+        if question is None:
+            return self._finish()
+        self._defer(question)
+        return self._advance(ActionType.ACK_SKIP, note="silent")
+
+    def time_up(self) -> Action:
+        return self._finish(time_up=True)
 
     def next(self, understanding: Understanding) -> Action:
         if self.state.finished:
@@ -149,6 +159,7 @@ class Planner:
             self.state.unclear_in_row += 1
             if self.state.unclear_in_row > MAX_UNCLEAR_IN_ROW:
                 self.state.unheard.append(question.id)
+                self._defer(question)
                 return self._advance(ActionType.ACK_SKIP, note="unheard")
             return Action(
                 ActionType.DIDNT_CATCH,
@@ -169,6 +180,7 @@ class Planner:
             pending = self.uncovered(question)
             can_probe = (
                 pending
+                and not self.state.revisiting
                 and self.state.probes_used < question.max_probes
                 and self.remaining() > self._mandatory_after(self.state.index)
             )
@@ -213,7 +225,7 @@ class Planner:
             "elapsed_seconds": round(self.elapsed(), 1),
             "finished": state.finished,
             "terminated": state.terminated,
-            "abandoned": state.abandoned,
+            "time_up": state.time_up,
             "asked": list(state.asked),
             "covered": {k: sorted(v) for k, v in state.covered.items()},
             "uncovered": {
@@ -223,6 +235,9 @@ class Planner:
             },
             "declined": list(state.declined),
             "unheard": list(state.unheard),
+            "deferred": list(state.deferred),
+            "revisited": list(state.revisited),
+            "no_response": list(state.no_response),
             "skipped_time": list(state.skipped_time),
             "parked": [asdict(p) for p in state.parked],
             "tangents": state.tangents,
@@ -237,6 +252,13 @@ class Planner:
     def _park(self, question: Question, text: str) -> None:
         self.state.parked.append(ParkedQuestion(text=text, during=question.id))
 
+    def _defer(self, question: Question) -> None:
+        bucket = (
+            self.state.no_response if self.state.revisiting else self.state.deferred
+        )
+        if question.id not in bucket:
+            bucket.append(question.id)
+
     def _mandatory_after(self, index: int) -> int:
         return sum(
             q.est_seconds for q in self.script.questions[index + 1 :] if not q.optional
@@ -246,6 +268,15 @@ class Planner:
         question = self.script.questions[index]
         needed = question.est_seconds + self._mandatory_after(index)
         return self.remaining() < needed
+
+    def _out_of_time(self) -> bool:
+        return self.remaining() <= 0
+
+    def _has_pending(self) -> bool:
+        later = any(
+            not q.optional for q in self.script.questions[self.state.index + 1 :]
+        )
+        return later or bool(self.state.deferred)
 
     def _select_from(self, start: int) -> Question | None:
         questions = self.script.questions
@@ -266,12 +297,47 @@ class Planner:
         return None
 
     def _advance(self, kind: ActionType, note: str = "") -> Action:
+        if self.state.revisiting:
+            return self._next_revisit()
+        if self._out_of_time() and self._has_pending():
+            return self._finish(time_up=True)
         nxt = self._select_from(self.state.index + 1)
-        if nxt is None:
-            return self._finish()
-        return Action(kind, question=nxt, note=note)
+        if nxt is not None:
+            return Action(kind, question=nxt, note=note)
+        return self._begin_revisit()
 
-    def _finish(self) -> Action:
+    def _begin_revisit(self) -> Action:
+        if not self.state.deferred:
+            return self._finish()
+        self.state.revisiting = True
+        self.state.revisit_queue = list(self.state.deferred)
+        return self._next_revisit(first=True)
+
+    def _next_revisit(self, first: bool = False) -> Action:
+        if self._out_of_time():
+            return self._finish(time_up=bool(self.state.revisit_queue))
+        questions = self.script.questions
+        while self.state.revisit_queue:
+            question_id = self.state.revisit_queue.pop(0)
+            index = next(
+                (i for i, q in enumerate(questions) if q.id == question_id), None
+            )
+            if index is None:
+                continue
+            self.state.index = index
+            self.state.probes_used = 0
+            self.state.detours_in_row = 0
+            self.state.unclear_in_row = 0
+            self.state.revisited.append(question_id)
+            return Action(
+                ActionType.REVISIT,
+                question=questions[index],
+                note="first" if first else "next",
+            )
+        return self._finish()
+
+    def _finish(self, time_up: bool = False) -> Action:
         self.state.finished = True
+        self.state.time_up = time_up
         self.state.index = len(self.script.questions)
-        return Action(ActionType.WRAP_UP)
+        return Action(ActionType.WRAP_UP, note="time_up" if time_up else "")
