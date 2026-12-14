@@ -41,7 +41,9 @@ class Capture:
         return [
             e["text"]
             for e in self.events
-            if e["type"] == "transcript" and not e.get("ignored")
+            if e["type"] == "transcript"
+            and not e.get("ignored")
+            and not e.get("choice")
         ]
 
     def ignored_lines(self) -> list[str]:
@@ -53,6 +55,12 @@ class Capture:
 
     def drafts(self) -> list[dict]:
         return [e for e in self.events if e["type"] == "draft"]
+
+    def mic_opens(self) -> list[dict]:
+        return [e for e in self.events if e["type"] == "mic" and e["open"]]
+
+    def has(self, kind: str) -> bool:
+        return any(e["type"] == kind for e in self.events)
 
 
 class GatedTTS:
@@ -67,9 +75,24 @@ class GatedTTS:
 
 
 class SlowSTT:
+    def __init__(self) -> None:
+        self.calls = 0
+
     async def transcribe(self, pcm: bytes, sample_rate: int = 16000) -> str:
+        self.calls += 1
         await asyncio.sleep(0.3)
         return "hello there"
+
+
+class CountingSTT:
+    def __init__(self, text: str = "first part of my answer") -> None:
+        self.calls = 0
+        self.text = text
+
+    async def transcribe(self, pcm: bytes, sample_rate: int = 16000) -> str:
+        self.calls += 1
+        await asyncio.sleep(0.01)
+        return self.text
 
 
 class BrokenLLM:
@@ -80,9 +103,10 @@ class BrokenLLM:
         raise RuntimeError("boom")
 
 
-def make_session(tmp_path, stt=None, tts=None, llm=None, review=False):
+def make_session(tmp_path, stt=None, tts=None, llm=None, review=False, **options):
     capture = Capture()
     script = load_script(SAMPLE)
+    options.setdefault("auto_send_delay", 0.0)
     session = InterviewSession(
         script,
         llm or MockLLM(),
@@ -93,6 +117,7 @@ def make_session(tmp_path, stt=None, tts=None, llm=None, review=False):
         vad=FakeVAD(),
         report_dir=tmp_path,
         review=review,
+        **options,
     )
     return session, capture, script
 
@@ -119,6 +144,7 @@ async def test_start_speaks_intro_and_first_question(tmp_path):
     assert session.state is State.LISTENING
     assert len(capture.audio) == len(texts)
     assert {"type": "agent_turn_end", "turn": 1} in capture.events
+    assert len(capture.mic_opens()) == 1
     await session.close()
 
 
@@ -162,14 +188,15 @@ async def test_goodbye_ends_and_writes_report(tmp_path):
     assert json.loads(files[0].read_text(encoding="utf-8"))["meta"]["status"] == "completed"
 
 
-async def test_noise_transcript_is_ignored(tmp_path):
+async def test_noise_transcript_is_not_recorded_and_listening_continues(tmp_path):
     session, capture, _ = make_session(tmp_path, stt=MockSTT(["Thank you."]))
     await session.start()
     await session.wait_idle()
     await say(session)
     assert capture.candidate_lines() == []
-    assert {"type": "draft_cleared"} in capture.events
+    assert capture.has("notice")
     assert session.state is State.LISTENING
+    assert len(capture.mic_opens()) == 2
     assert not any(t.speaker == "candidate" for t in session.history)
     await session.close()
 
@@ -215,10 +242,11 @@ async def test_llm_failure_does_not_change_interview_state(tmp_path):
     await session.start()
     await session.wait_idle()
     await say(session)
-    assert any(e["type"] == "error" for e in capture.events)
+    assert capture.has("error")
     assert session.state is State.LISTENING
     assert session.planner.current.id == script.questions[0].id
     assert capture.candidate_lines() == []
+    assert len(capture.mic_opens()) == 2
     await session.close()
 
 
@@ -232,6 +260,8 @@ async def test_review_mode_waits_for_confirmation(tmp_path):
         "type": "draft",
         "text": "This is a mock transcript.",
         "interjection": False,
+        "retries_left": 3,
+        "auto": False,
     } in capture.events
     assert capture.candidate_lines() == []
     await session.on_confirm()
@@ -241,15 +271,17 @@ async def test_review_mode_waits_for_confirmation(tmp_path):
     await session.close()
 
 
-async def test_retry_discards_the_draft(tmp_path):
+async def test_retry_discards_the_draft_and_reopens_listening(tmp_path):
     session, capture, script = make_session(tmp_path, review=True)
     await session.start()
     await session.wait_idle()
     await say(session)
     assert session.state is State.REVIEW
+    assert len(capture.mic_opens()) == 1
     await session.on_retry()
     assert {"type": "draft_cleared"} in capture.events
     assert session.state is State.LISTENING
+    assert len(capture.mic_opens()) == 2
     assert capture.candidate_lines() == []
     assert session.planner.current.id == script.questions[0].id
     await session.on_confirm()
@@ -257,20 +289,52 @@ async def test_retry_discards_the_draft(tmp_path):
     await session.close()
 
 
-async def test_continued_speech_extends_the_draft(tmp_path):
-    stt = MockSTT(["first part of my answer", "first part of my answer and the rest"])
+async def test_draft_stays_untouched_while_noise_is_heard(tmp_path):
+    stt = CountingSTT()
     session, capture, _ = make_session(tmp_path, stt=stt, review=True)
     await session.start()
     await session.wait_idle()
     await say(session)
-    assert capture.drafts()[-1]["text"] == "first part of my answer"
+    assert session.state is State.REVIEW
+    assert len(capture.drafts()) == 1
+    before = len(capture.events)
     await session.on_audio(SPEECH * 20 + SILENCE * 30)
-    assert {"type": "draft_pending"} in capture.events
     await session.wait_idle()
-    assert capture.drafts()[-1]["text"] == "first part of my answer and the rest"
+    assert capture.events[before:] == []
+    assert session.state is State.REVIEW
+    assert stt.calls == 1
     await session.on_confirm()
     await session.wait_idle()
-    assert capture.candidate_lines() == ["first part of my answer and the rest"]
+    assert capture.candidate_lines() == ["first part of my answer"]
+    await session.close()
+
+
+async def test_retry_limit_sends_the_last_recording_automatically(tmp_path):
+    texts = [
+        "first attempt at my answer",
+        "second attempt at my answer",
+        "third attempt at my answer",
+        "final attempt at my answer",
+    ]
+    session, capture, _ = make_session(
+        tmp_path, stt=MockSTT(texts), review=True, max_retries=3
+    )
+    await session.start()
+    await session.wait_idle()
+    for expected_left in (3, 2, 1):
+        await say(session)
+        assert session.state is State.REVIEW
+        assert capture.drafts()[-1]["retries_left"] == expected_left
+        assert capture.drafts()[-1]["auto"] is False
+        await session.on_retry()
+    await say(session)
+    last = capture.drafts()[-1]
+    assert last["auto"] is True
+    assert last["retries_left"] == 0
+    assert capture.candidate_lines() == ["final attempt at my answer"]
+    assert session.state is State.LISTENING
+    await session.on_retry()
+    assert capture.candidate_lines() == ["final attempt at my answer"]
     await session.close()
 
 
@@ -281,49 +345,155 @@ async def test_speech_while_the_agent_talks_is_dropped(tmp_path):
     await asyncio.sleep(0.05)
     await session.on_audio(SPEECH * 20 + SILENCE * 30)
     assert session.state is State.SPEAKING
-    assert {"type": "user_speaking"} not in capture.events
+    assert not capture.has("user_speaking")
+    assert capture.mic_opens() == []
     tts.gate.set()
     await session.wait_idle()
     assert capture.candidate_lines() == []
     assert capture.drafts() == []
-    assert session._carry == b""
+    assert len(capture.mic_opens()) == 1
     await session.close()
 
 
-async def test_speech_while_client_is_still_playing_is_dropped(tmp_path):
+async def test_listening_opens_only_after_the_client_finishes_playing(tmp_path):
     session, capture, _ = make_session(tmp_path)
     await session.start(playback_ack=True)
     await session.wait_idle()
     assert session.state is State.LISTENING
+    assert capture.mic_opens() == []
     await say(session)
     assert capture.candidate_lines() == []
     await session.on_playback_idle(len(capture.audio))
+    assert len(capture.mic_opens()) == 1
     await say(session)
     assert capture.candidate_lines() == ["This is a mock transcript."]
     await session.close()
 
 
-async def test_stale_playback_report_is_ignored(tmp_path):
+async def test_stale_playback_report_does_not_open_listening(tmp_path):
     session, capture, _ = make_session(tmp_path)
     await session.start(playback_ack=True)
     await session.wait_idle()
     await session.on_playback_idle(0)
+    assert capture.mic_opens() == []
     await say(session)
     assert capture.candidate_lines() == []
     await session.close()
 
 
-async def test_speech_resuming_while_transcribing_keeps_the_audio(tmp_path):
-    session, capture, _ = make_session(tmp_path, stt=SlowSTT())
+async def test_speech_while_transcribing_is_dropped(tmp_path):
+    stt = SlowSTT()
+    session, capture, _ = make_session(tmp_path, stt=stt)
     await session.start()
     await session.wait_idle()
     await session.on_audio(SPEECH * 20 + SILENCE * 30)
     await asyncio.sleep(0.05)
     assert session.state is State.TRANSCRIBING
-    await session.on_audio(SPEECH * 6)
+    await session.on_audio(SPEECH * 20 + SILENCE * 30)
+    await session.wait_idle()
+    assert stt.calls == 1
+    assert capture.candidate_lines() == ["hello there"]
+    await session.close()
+
+
+async def test_silence_shows_a_prompt_and_the_interviewer_nudges(tmp_path):
+    session, capture, _ = make_session(tmp_path, listen_timeout=0.2, max_idle=5)
+    await session.start()
+    await until(lambda: capture.has("listen_timeout"))
+    event = next(e for e in capture.events if e["type"] == "listen_timeout")
+    assert event["strikes"] == 1
+    assert "Nothing effective was recorded" in event["message"]
+    assert any(option["id"] == "repeat" for option in event["options"])
+    await until(lambda: any("didn't catch anything" in t for t in capture.texts()))
+    await until(lambda: len(capture.mic_opens()) >= 2)
     assert session.state is State.LISTENING
-    assert len(session._carry) > 0
+    await session.close()
+
+
+async def test_prolonged_silence_ends_the_interview_as_abandoned(tmp_path):
+    session, capture, _ = make_session(tmp_path, listen_timeout=0.1, max_idle=2)
+    await session.start()
+    await until(lambda: capture.has("ended"), timeout=4.0)
+    ended = next(e for e in capture.events if e["type"] == "ended")
+    assert ended["status"] == "abandoned"
+    assert ended["report"] is None
+    assert any("end the interview here" in t for t in capture.texts())
+    assert list(tmp_path.glob("*.json")) == []
+
+
+async def test_choice_repeat_repeats_the_question(tmp_path):
+    session, capture, script = make_session(tmp_path)
+    await session.start()
+    await session.wait_idle()
+    await session.on_choose("repeat")
+    await session.wait_idle()
+    assert {
+        "type": "transcript",
+        "speaker": "candidate",
+        "text": "Please repeat the question",
+        "choice": True,
+    } in capture.events
+    assert capture.texts()[-1] == script.questions[0].text
+    assert any(t.text == "[selected: Please repeat the question]" for t in session.history)
+    assert session.state is State.LISTENING
+    assert len(capture.mic_opens()) == 2
+    await session.close()
+
+
+async def test_choice_skip_moves_to_the_next_question(tmp_path):
+    session, capture, script = make_session(tmp_path)
+    await session.start()
+    await session.wait_idle()
+    await session.on_choose("skip")
+    await session.wait_idle()
+    assert capture.texts()[-1] == script.questions[1].text
+    assert session.planner.state.declined == [script.questions[0].id]
+    await session.close()
+
+
+async def test_choice_technical_difficulties_gives_help_and_keeps_the_question(tmp_path):
+    session, capture, script = make_session(tmp_path)
+    await session.start()
+    await session.wait_idle()
+    await session.on_choose("tech")
+    await session.wait_idle()
+    assert "microphone" in capture.texts()[-1]
+    assert session.planner.current.id == script.questions[0].id
+    assert session.state is State.LISTENING
+    await session.close()
+
+
+async def test_choice_end_finishes_the_interview(tmp_path):
+    session, capture, _ = make_session(tmp_path)
+    await session.start()
+    await session.wait_idle()
+    await session.on_choose("end")
+    await session.wait_idle()
+    assert session.state is State.ENDED
+    ended = next(e for e in capture.events if e["type"] == "ended")
+    assert ended["status"] == "completed"
+
+
+async def test_choice_try_again_only_reopens_listening(tmp_path):
+    session, capture, _ = make_session(tmp_path)
+    await session.start()
+    await session.wait_idle()
+    spoken = len(capture.texts())
+    await session.on_choose("try_again")
+    assert len(capture.texts()) == spoken
+    assert len(capture.mic_opens()) == 2
     assert capture.candidate_lines() == []
+    await session.close()
+
+
+async def test_choice_is_ignored_while_the_interviewer_speaks_or_when_unknown(tmp_path):
+    tts = GatedTTS(open_=False)
+    session, capture, _ = make_session(tmp_path, tts=tts)
+    await session.start()
+    await asyncio.sleep(0.05)
+    await session.on_choose("repeat")
+    await session.on_choose("nonsense")
+    assert not any(e.get("choice") for e in capture.events)
     await session.close()
 
 
@@ -337,6 +507,7 @@ async def test_interrupt_with_a_remark_is_ignored_and_the_interviewer_resumes(tm
     await session.on_interrupt(0.1)
     assert {"type": "interject", "active": True} in capture.events
     assert session.state is State.LISTENING
+    assert len(capture.mic_opens()) == 1
     await session.on_audio(SPEECH * 20 + SILENCE * 30)
     await until(lambda: {"type": "interject_end", "result": "resume"} in capture.events)
     tts.gate.set()
@@ -434,6 +605,23 @@ async def test_cancelling_an_interrupt_resumes_the_interviewer(tmp_path):
     await session.on_interrupt(0.1)
     await session.on_interrupt_cancel()
     assert {"type": "interject_end", "result": "resume"} in capture.events
+    assert session.state is State.SPEAKING
+    tts.gate.set()
+    await session.wait_idle()
+    assert session.state is State.LISTENING
+    await session.close()
+
+
+async def test_an_interrupt_that_hears_nothing_times_out_and_resumes(tmp_path):
+    tts = GatedTTS(open_=False)
+    session, capture, _ = make_session(tmp_path, tts=tts, interject_timeout=0.15)
+    await session.start()
+    await asyncio.sleep(0.05)
+    await session.on_interrupt(0.1)
+    await until(
+        lambda: {"type": "interject_end", "result": "resume", "reason": "timeout"}
+        in capture.events
+    )
     assert session.state is State.SPEAKING
     tts.gate.set()
     await session.wait_idle()
