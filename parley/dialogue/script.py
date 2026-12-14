@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Literal
 
 import yaml
 from pydantic import BaseModel, Field, model_validator
+
+DIFFICULTY_SECONDS = {"intro": 20, "easy": 30, "medium": 45, "hard": 90}
 
 
 class Question(BaseModel):
@@ -13,6 +16,16 @@ class Question(BaseModel):
     max_probes: int = Field(default=1, ge=0, le=3)
     optional: bool = False
     est_seconds: int = Field(default=90, gt=0)
+    difficulty: Literal["intro", "easy", "medium", "hard"] | None = None
+    listen_seconds: int | None = Field(default=None, gt=0, le=600)
+
+    @property
+    def think_seconds(self) -> int | None:
+        if self.listen_seconds:
+            return self.listen_seconds
+        if self.difficulty:
+            return DIFFICULTY_SECONDS[self.difficulty]
+        return None
 
 
 class Fact(BaseModel):
