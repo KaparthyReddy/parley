@@ -20,7 +20,14 @@ from .audio.turn_detector import (
     TurnEventType,
 )
 from .config import ROOT
-from .dialogue.planner import Action, Intent, Planner, PlannerState, Understanding
+from .dialogue.planner import (
+    Action,
+    ActionType,
+    Intent,
+    Planner,
+    PlannerState,
+    Understanding,
+)
 from .dialogue.responder import Responder
 from .dialogue.script import InterviewScript, Question
 from .dialogue.transcript import Turn
@@ -34,6 +41,29 @@ JsonSender = Callable[[dict], Awaitable[None]]
 AudioSender = Callable[[bytes], Awaitable[None]]
 
 INTERRUPT_LIMIT = 0.5
+MIN_REARM_S = 2.0
+
+CHOICES: dict[str, str] = {
+    "try_again": "I'll try again",
+    "repeat": "Please repeat the question",
+    "rephrase": "Please rephrase the question",
+    "more_time": "I need a moment to think",
+    "tech": "I'm having technical difficulties",
+    "skip": "Skip this question",
+    "end": "End the interview",
+}
+CHOICE_INTENTS: dict[str, Intent] = {
+    "repeat": Intent.REPEAT,
+    "rephrase": Intent.CLARIFY,
+    "more_time": Intent.PAUSE,
+    "skip": Intent.DONT_KNOW,
+    "end": Intent.END,
+}
+PROMPT_OPTIONS = [{"id": key, "label": label} for key, label in CHOICES.items()]
+NO_INPUT_MESSAGES = [
+    "Nothing effective was recorded. Please try again, or choose an option below.",
+    "Still nothing recorded. Please check your microphone, or choose an option below.",
+]
 
 
 class State(str, Enum):
@@ -69,6 +99,11 @@ class InterviewSession:
         report_dir: str | Path | None = None,
         review: bool = False,
         min_rms: float = DEFAULT_MIN_RMS,
+        listen_timeout: float = 20.0,
+        interject_timeout: float = 15.0,
+        max_idle: int = 3,
+        max_retries: int = 3,
+        auto_send_delay: float = 1.0,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.script = script
@@ -89,6 +124,11 @@ class InterviewSession:
         self._report_dir = Path(report_dir) if report_dir else ROOT / "reports"
         self._review = review
         self._min_rms = min_rms
+        self._listen_timeout = listen_timeout
+        self._interject_timeout = interject_timeout
+        self._max_idle = max(1, max_idle)
+        self._max_retries = max(0, max_retries)
+        self._auto_send_delay = auto_send_delay
         self._clock = clock
         self.state = State.IDLE
         self.history: list[Turn] = []
@@ -97,6 +137,11 @@ class InterviewSession:
         self.report_paths: tuple[Path, Path] | None = None
         self._agent_task: asyncio.Task | None = None
         self._work_task: asyncio.Task | None = None
+        self._timer_task: asyncio.Task | None = None
+        self._window_open = False
+        self._deadline: float | None = None
+        self._strikes = 0
+        self._retries_used = 0
         self._carry = b""
         self._carry_ms = 0
         self._draft = ""
@@ -138,11 +183,15 @@ class InterviewSession:
     async def on_audio(self, data: bytes) -> None:
         if self._closed or self.state in (State.IDLE, State.ENDED):
             return
-        if self.state is State.THINKING or self._audible():
+        if (
+            self.state is not State.LISTENING
+            or not self._window_open
+            or self._audible()
+        ):
             self._detector.reset()
             return
         for event in self._detector.feed(data):
-            if self.state is State.ENDED:
+            if self.state is State.ENDED or not self._window_open:
                 return
             if event.type is TurnEventType.SPEECH_START:
                 await self._on_speech_start()
@@ -150,32 +199,67 @@ class InterviewSession:
                 await self._on_speech_end(event)
             elif event.type is TurnEventType.DISCARDED:
                 logger.info("blip discarded (%d ms of speech)", event.speech_ms)
+                self._rearm_timer()
 
     async def on_playback_idle(self, count: int) -> None:
         if not self._track_playback or count < self._audio_sent:
             return
         self._playing = False
+        await self._maybe_open_window()
 
     async def on_confirm(self) -> None:
         if self.state is not State.REVIEW or not self._draft:
             return
         text = self._draft
         self._draft = ""
-        self._carry = b""
-        self._carry_ms = 0
+        self._strikes = 0
         await self._set_state(State.THINKING)
         self._launch_work(self._commit(text))
 
     async def on_retry(self) -> None:
-        if self.state not in (State.REVIEW, State.LISTENING, State.TRANSCRIBING):
+        if self.state is not State.REVIEW or not self._draft:
             return
-        await self._cancel_work()
-        self._carry = b""
-        self._carry_ms = 0
+        if self._retries_used >= self._max_retries:
+            return
+        self._retries_used += 1
         self._draft = ""
-        self._detector.reset()
+        self._strikes = 0
         await self._send({"type": "draft_cleared"})
         await self._set_state(State.LISTENING)
+        await self._open_window(fresh=True)
+
+    async def on_choose(self, option_id: object) -> None:
+        label = CHOICES.get(option_id) if isinstance(option_id, str) else None
+        if (
+            label is None
+            or self._interject
+            or self.state is not State.LISTENING
+            or not self._window_open
+        ):
+            return
+        await self._close_window()
+        await self._send({"type": "prompt_cleared"})
+        self._strikes = 0
+        question = self.planner.current
+        if question is None:
+            await self._finish(self._final_status())
+            return
+        if option_id == "try_again":
+            await self._open_window(fresh=True)
+            return
+        self._t_end = None
+        await self._send(
+            {"type": "transcript", "speaker": "candidate", "text": label, "choice": True}
+        )
+        self.history.append(Turn("candidate", f"[selected: {label}]"))
+        self._snapshot = None
+        if option_id == "tech":
+            action = Action(ActionType.TECH_HELP, question=question)
+        else:
+            action = self.planner.next(
+                Understanding(CHOICE_INTENTS[option_id], utterance=label)
+            )
+        self._start_agent(action, "")
 
     async def on_interrupt(self, progress: float | None = None) -> None:
         if self._interject:
@@ -189,25 +273,27 @@ class InterviewSession:
         if too_late or not possible:
             await self._send({"type": "interject_end", "result": "denied"})
             return
+        await self._close_window()
         self._interject = True
+        self._retries_used = 0
         self._carry = b""
         self._carry_ms = 0
         self._draft = ""
-        self._detector.reset()
         await self._set_state(State.LISTENING)
         await self._send({"type": "interject", "active": True})
+        await self._open_window(fresh=True)
 
     async def on_interrupt_cancel(self) -> None:
         if not self._interject:
             return
         await self._cancel_work()
-        self._detector.reset()
         await self._end_interject("resume")
 
     async def close(self) -> None:
         if self._closed:
             return
         self._closed = True
+        self._cancel_timer()
         await self._cancel_work()
         await self._cancel_agent()
         status = self._final_status() if self.planner.state.finished else "incomplete"
@@ -225,7 +311,11 @@ class InterviewSession:
             await asyncio.gather(*tasks, return_exceptions=True)
 
     def _final_status(self) -> str:
-        return "terminated" if self.planner.state.terminated else "completed"
+        if self.planner.state.terminated:
+            return "terminated"
+        if self.planner.state.abandoned:
+            return "abandoned"
+        return "completed"
 
     def _audible(self) -> bool:
         if self._interject:
@@ -242,24 +332,115 @@ class InterviewSession:
             and task is not asyncio.current_task()
         )
 
+    async def _open_window(self, *, fresh: bool) -> None:
+        if self._closed or self.state is State.ENDED:
+            return
+        self._window_open = True
+        self._detector.reset()
+        base = self._interject_timeout if self._interject else self._listen_timeout
+        remaining = 0.0
+        if base > 0:
+            if fresh or self._deadline is None:
+                self._deadline = self._clock() + base
+            remaining = max(self._deadline - self._clock(), min(MIN_REARM_S, base))
+            self._arm_timer(remaining)
+        await self._send({"type": "mic", "open": True, "timeout": round(remaining, 1)})
+
+    async def _close_window(self) -> None:
+        self._cancel_timer()
+        if not self._window_open:
+            return
+        self._window_open = False
+        await self._send({"type": "mic", "open": False})
+
+    async def _maybe_open_window(self) -> None:
+        if (
+            self._closed
+            or self._interject
+            or self._window_open
+            or self.state is not State.LISTENING
+            or self._agent_running()
+            or (self._track_playback and self._playing)
+        ):
+            return
+        await self._open_window(fresh=True)
+
+    def _arm_timer(self, delay: float) -> None:
+        self._cancel_timer()
+        task = asyncio.ensure_future(self._guard(self._timer(delay)))
+        task.add_done_callback(self._log_task)
+        self._timer_task = task
+
+    def _cancel_timer(self) -> None:
+        task = self._timer_task
+        self._timer_task = None
+        if task is not None and not task.done() and task is not asyncio.current_task():
+            task.cancel()
+
+    def _rearm_timer(self) -> None:
+        if not self._window_open:
+            return
+        base = self._interject_timeout if self._interject else self._listen_timeout
+        if base <= 0 or self._deadline is None:
+            return
+        remaining = max(self._deadline - self._clock(), min(MIN_REARM_S, base))
+        self._arm_timer(remaining)
+
+    async def _timer(self, delay: float) -> None:
+        await asyncio.sleep(delay)
+        await self._on_listen_timeout()
+
+    async def _on_listen_timeout(self) -> None:
+        self._timer_task = None
+        if self._closed or self.state is not State.LISTENING or not self._window_open:
+            return
+        if self._interject:
+            await self._end_interject("resume", reason="timeout")
+            return
+        self._strikes += 1
+        logger.info("listen timeout (strike %d of %d)", self._strikes, self._max_idle)
+        await self._close_window()
+        self._t_end = None
+        if self._strikes >= self._max_idle:
+            await self._send({"type": "prompt_cleared"})
+            self._start_agent(self.planner.abandon(), "")
+            return
+        message = NO_INPUT_MESSAGES[min(self._strikes, len(NO_INPUT_MESSAGES)) - 1]
+        await self._send(
+            {
+                "type": "listen_timeout",
+                "strikes": self._strikes,
+                "max": self._max_idle,
+                "message": message,
+                "options": PROMPT_OPTIONS,
+            }
+        )
+        self._start_agent(
+            Action(
+                ActionType.NO_INPUT,
+                question=self.planner.current,
+                attempt=self._strikes,
+            ),
+            "",
+        )
+
     async def _on_speech_start(self) -> None:
-        if self.state is State.TRANSCRIBING:
-            await self._cancel_work()
-        elif self.state is State.REVIEW:
-            await self._send({"type": "draft_pending"})
-        if self.state is not State.LISTENING:
-            await self._set_state(State.LISTENING)
+        self._cancel_timer()
         await self._send({"type": "user_speaking"})
 
     async def _on_speech_end(self, event: TurnEvent) -> None:
         logger.info("speech end (%d ms of speech)", event.speech_ms)
-        self._carry += event.pcm
-        self._carry_ms += event.speech_ms
+        self._carry = event.pcm
+        self._carry_ms = event.speech_ms
+        await self._close_window()
+        await self._send({"type": "prompt_cleared"})
         await self._set_state(State.TRANSCRIBING)
         self._launch_work(self._transcribe())
 
     async def _transcribe(self) -> None:
         pcm, speech_ms = self._carry, self._carry_ms
+        self._carry = b""
+        self._carry_ms = 0
         result = await self.stt.transcribe(pcm)
         if isinstance(result, Transcription):
             raw = result.text
@@ -278,23 +459,46 @@ class InterviewSession:
         text, reason = judge_utterance(raw, speech_ms, rms, min_rms=self._min_rms)
         if reason is not None:
             logger.info("dropped (%s)", reason)
-            self._carry = b""
-            self._carry_ms = 0
-            self._draft = ""
-            await self._send({"type": "draft_cleared"})
-            await self._set_state(State.LISTENING)
-            return
-        if self._review:
-            self._draft = text
-            await self._set_state(State.REVIEW)
             await self._send(
-                {"type": "draft", "text": text, "interjection": self._interject}
+                {
+                    "type": "notice",
+                    "message": "That did not come through clearly. Please try again.",
+                }
             )
+            await self._set_state(State.LISTENING)
+            await self._open_window(fresh=False)
             return
-        self._carry = b""
-        self._carry_ms = 0
-        await self._set_state(State.THINKING)
-        await self._commit(text)
+        self._strikes = 0
+        if not self._review:
+            await self._set_state(State.THINKING)
+            await self._commit(text)
+            return
+        left = self._max_retries - self._retries_used
+        if left <= 0:
+            await self._set_state(State.THINKING)
+            await self._send(
+                {
+                    "type": "draft",
+                    "text": text,
+                    "interjection": self._interject,
+                    "retries_left": 0,
+                    "auto": True,
+                }
+            )
+            await asyncio.sleep(self._auto_send_delay)
+            await self._commit(text)
+            return
+        self._draft = text
+        await self._set_state(State.REVIEW)
+        await self._send(
+            {
+                "type": "draft",
+                "text": text,
+                "interjection": self._interject,
+                "retries_left": left,
+                "auto": False,
+            }
+        )
 
     async def _commit(self, text: str) -> None:
         self._t_end = self._clock()
@@ -359,7 +563,11 @@ class InterviewSession:
         snapshot = self._snapshot
         question = self.planner.current
         if question is None:
-            index = snapshot.planner_state.index if snapshot else len(self.script.questions) - 1
+            index = (
+                snapshot.planner_state.index
+                if snapshot
+                else len(self.script.questions) - 1
+            )
             question = self.script.questions[min(index, len(self.script.questions) - 1)]
         previous = snapshot.candidate_text if snapshot else ""
         result = await self.understander.interject(
@@ -412,26 +620,35 @@ class InterviewSession:
         del self.evidence[snapshot.evidence_len :]
         self._snapshot = None
 
-    async def _end_interject(self, result: str) -> None:
+    async def _end_interject(self, result: str, reason: str | None = None) -> None:
         if not self._interject:
             return
         self._interject = False
+        await self._close_window()
         self._carry = b""
         self._carry_ms = 0
         self._draft = ""
-        await self._send({"type": "interject_end", "result": result})
+        self._retries_used = 0
+        payload = {"type": "interject_end", "result": result}
+        if reason:
+            payload["reason"] = reason
+        await self._send(payload)
         if result != "resume":
             return
         if self._deferred_finish:
             self._deferred_finish = False
             await self._finish(self._final_status())
             return
-        if self.state is not State.ENDED:
-            await self._set_state(
-                State.SPEAKING if self._agent_running() else State.LISTENING
-            )
+        if self.state is State.ENDED:
+            return
+        if self._agent_running():
+            await self._set_state(State.SPEAKING)
+            return
+        await self._set_state(State.LISTENING)
+        await self._maybe_open_window()
 
     def _start_agent(self, action: Action, candidate_text: str) -> None:
+        self._retries_used = 0
         task = asyncio.ensure_future(
             self._guard(self._agent_turn(action, candidate_text))
         )
@@ -442,6 +659,7 @@ class InterviewSession:
         self._turn_no += 1
         turn = self._turn_no
         if not self._interject:
+            await self._close_window()
             await self._set_state(State.SPEAKING)
         spoken: list[str] = []
         interrupted = False
@@ -483,6 +701,7 @@ class InterviewSession:
             return
         if not self._interject:
             await self._set_state(State.LISTENING)
+            await self._maybe_open_window()
 
     async def _record_ttfa(self) -> None:
         if self._t_end is None:
@@ -505,6 +724,8 @@ class InterviewSession:
         if self._finished:
             return
         self._finished = True
+        self._cancel_timer()
+        self._window_open = False
         self.state = State.ENDED
         report_name = None
         if self._started_at is not None and any(
@@ -568,6 +789,7 @@ class InterviewSession:
                 return
             if not self._agent_running():
                 await self._set_state(State.LISTENING)
+                await self._maybe_open_window()
 
     async def _cancel_work(self) -> None:
         task = self._work_task
