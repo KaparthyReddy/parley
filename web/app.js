@@ -31,6 +31,7 @@ const STATE_LABELS = {
 
 let session = null;
 let draftEl = null;
+let promptEl = null;
 
 function wordTimings(text, start, duration) {
   const words = text.split(/\s+/).filter(Boolean);
@@ -211,8 +212,15 @@ function makeLine(kind, label) {
   return { line, who, body };
 }
 
+function tail() {
+  if (draftEl) return draftEl.root;
+  if (promptEl) return promptEl.root;
+  return null;
+}
+
 function place(node) {
-  if (draftEl) els.log.insertBefore(node, draftEl.root);
+  const anchor = tail();
+  if (anchor) els.log.insertBefore(node, anchor);
   else els.log.append(node);
   els.log.scrollTop = els.log.scrollHeight;
 }
@@ -223,6 +231,9 @@ function addCandidate(event) {
   if (event.ignored) {
     label = "You (ignored)";
     kind += " ignored";
+  } else if (event.choice) {
+    label = "You (selected)";
+    kind += " choice";
   } else if (event.added) {
     label = "You (added)";
   }
@@ -249,27 +260,22 @@ function buildDraft() {
   root.append(made.line, actions);
   ok.addEventListener("click", onOk);
   retry.addEventListener("click", onRetry);
-  return { root, who: made.who, body: made.body, ok, retry };
+  return { root, who: made.who, body: made.body, actions, ok, retry };
 }
 
-function showDraft(text, interjection) {
+function showDraft(text, interjection, retriesLeft, auto) {
+  clearPrompt();
   if (!draftEl) {
     draftEl = buildDraft();
     els.log.append(draftEl.root);
   }
-  draftEl.root.classList.remove("pending");
-  draftEl.who.textContent = interjection ? "You (adding)" : "You";
+  draftEl.who.textContent = (interjection ? "You (adding)" : "You") + (auto ? " (sending)" : "");
   draftEl.body.textContent = text;
+  draftEl.actions.hidden = Boolean(auto);
   draftEl.ok.disabled = false;
   draftEl.retry.disabled = false;
+  draftEl.retry.textContent = "Retry (" + retriesLeft + " left)";
   els.log.scrollTop = els.log.scrollHeight;
-}
-
-function setDraftPending() {
-  if (!draftEl) return;
-  draftEl.root.classList.add("pending");
-  draftEl.ok.disabled = true;
-  draftEl.retry.disabled = true;
 }
 
 function clearDraft() {
@@ -287,9 +293,58 @@ function onOk() {
 }
 
 function onRetry() {
-  if (!session || !draftEl) return;
+  if (!session || !draftEl || draftEl.retry.disabled) return;
   session.ws.send(JSON.stringify({ type: "retry" }));
   clearDraft();
+}
+
+function buildPrompt(options) {
+  const root = document.createElement("div");
+  root.className = "prompt";
+  const message = document.createElement("p");
+  message.className = "message";
+  const row = document.createElement("div");
+  row.className = "row";
+  const select = document.createElement("select");
+  const placeholder = document.createElement("option");
+  placeholder.value = "";
+  placeholder.textContent = "Choose an option";
+  select.append(placeholder);
+  for (const option of options) {
+    const node = document.createElement("option");
+    node.value = option.id;
+    node.textContent = option.label;
+    select.append(node);
+  }
+  const button = document.createElement("button");
+  button.type = "button";
+  button.textContent = "Submit";
+  button.disabled = true;
+  row.append(select, button);
+  root.append(message, row);
+  button.addEventListener("click", onChoose);
+  return { root, message, select, button };
+}
+
+function showPrompt(message, options) {
+  if (!promptEl) promptEl = buildPrompt(options);
+  promptEl.message.textContent = message;
+  promptEl.select.value = "";
+  els.log.append(promptEl.root);
+  els.log.scrollTop = els.log.scrollHeight;
+}
+
+function clearPrompt() {
+  if (promptEl) {
+    promptEl.root.remove();
+    promptEl = null;
+  }
+}
+
+function onChoose() {
+  if (!session || !promptEl || !promptEl.select.value || promptEl.button.disabled) return;
+  promptEl.button.disabled = true;
+  session.ws.send(JSON.stringify({ type: "choose", option: promptEl.select.value }));
 }
 
 function setPill(name) {
@@ -324,11 +379,26 @@ function showLatency() {
 }
 
 function micIsOpen() {
-  if (!session || session.ended) return false;
+  if (!session || session.ended || !session.micOpen) return false;
   if (session.interjecting) return true;
-  if (session.serverState === "thinking") return false;
   if (session.player.active) return false;
   return performance.now() >= session.micOpenAt;
+}
+
+function micLabel() {
+  if (session.ended) return "Mic off";
+  if (session.micOpen && (session.interjecting || !session.player.active)) {
+    const left = session.micDeadline
+      ? Math.max(0, Math.ceil((session.micDeadline - performance.now()) / 1000))
+      : 0;
+    const base = session.interjecting ? "Mic on: say what you want to add" : "Mic on: your turn";
+    return left ? base + " (" + left + "s)" : base;
+  }
+  if (session.player.active || session.serverState === "speaking") {
+    return "Mic off while the interviewer speaks";
+  }
+  if (session.serverState === "review") return "Mic off while you review your answer";
+  return "Mic off";
 }
 
 function updateControls(now) {
@@ -345,10 +415,10 @@ function updateControls(now) {
   }
   els.interrupt.disabled = !(allowed || session.interjecting);
   els.interrupt.textContent = session.interjecting ? "Resume interviewer" : "Interrupt";
-  if (session.ended) els.micStatus.textContent = "Mic off";
-  else if (session.interjecting) els.micStatus.textContent = "Mic on: say what you want to add";
-  else if (micIsOpen()) els.micStatus.textContent = "Mic on";
-  else els.micStatus.textContent = "Mic paused while the interviewer speaks";
+  if (promptEl) {
+    promptEl.button.disabled = !(promptEl.select.value && session.micOpen);
+  }
+  els.micStatus.textContent = micLabel();
   renderState();
 }
 
@@ -398,20 +468,35 @@ function onEvent(event) {
       session.serverState = event.state;
       session.hearing = false;
       break;
+    case "mic":
+      session.micOpen = event.open;
+      session.micDeadline = event.open && event.timeout
+        ? performance.now() + event.timeout * 1000
+        : 0;
+      if (event.open) setNotice("");
+      break;
     case "user_speaking":
       session.hearing = true;
       break;
     case "draft":
-      showDraft(event.text, event.interjection);
-      break;
-    case "draft_pending":
-      setDraftPending();
+      setNotice("");
+      showDraft(event.text, event.interjection, event.retries_left, event.auto);
       break;
     case "draft_cleared":
       clearDraft();
       break;
+    case "listen_timeout":
+      showPrompt(event.message, event.options);
+      break;
+    case "prompt_cleared":
+      clearPrompt();
+      break;
+    case "notice":
+      setNotice(event.message);
+      break;
     case "transcript":
       clearDraft();
+      setNotice("");
       addCandidate(event);
       break;
     case "agent_text": {
@@ -435,6 +520,9 @@ function onEvent(event) {
     case "interject_end":
       session.interjecting = false;
       clearDraft();
+      if (event.reason === "timeout") {
+        setNotice("The interrupt timed out. The interviewer is continuing.");
+      }
       if (event.result === "resume" || event.result === "denied") {
         session.player.resume();
       } else {
@@ -454,7 +542,9 @@ function onEvent(event) {
     case "ended":
       session.ended = true;
       session.interjecting = false;
+      session.micOpen = false;
       clearDraft();
+      clearPrompt();
       session.stream.getTracks().forEach((t) => t.stop());
       setNotice(
         event.report
@@ -511,6 +601,7 @@ function teardown(keepNotice) {
     }
   }
   clearDraft();
+  clearPrompt();
   els.start.disabled = false;
   els.stop.disabled = true;
   els.interrupt.disabled = true;
@@ -527,6 +618,7 @@ async function start() {
   els.review.disabled = true;
   els.log.replaceChildren();
   draftEl = null;
+  promptEl = null;
   els.latency.textContent = "";
   setNotice("");
 
@@ -582,6 +674,8 @@ async function start() {
       serverState: "idle",
       hearing: false,
       interjecting: false,
+      micOpen: false,
+      micDeadline: 0,
       micOpenAt: 0,
     };
 
