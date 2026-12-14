@@ -103,9 +103,13 @@ class BrokenLLM:
         raise RuntimeError("boom")
 
 
-def make_session(tmp_path, stt=None, tts=None, llm=None, review=False, **options):
+def make_session(
+    tmp_path, stt=None, tts=None, llm=None, review=False, budget=None, **options
+):
     capture = Capture()
     script = load_script(SAMPLE)
+    if budget is not None:
+        script.time_budget_seconds = budget
     options.setdefault("auto_send_delay", 0.0)
     session = InterviewSession(
         script,
@@ -397,7 +401,9 @@ async def test_speech_while_transcribing_is_dropped(tmp_path):
 
 
 async def test_silence_shows_a_prompt_and_the_interviewer_nudges(tmp_path):
-    session, capture, _ = make_session(tmp_path, listen_timeout=0.2, max_idle=5)
+    session, capture, _ = make_session(
+        tmp_path, listen_timeout=0.2, max_idle=5, question_timeouts=False
+    )
     await session.start()
     await until(lambda: capture.has("listen_timeout"))
     event = next(e for e in capture.events if e["type"] == "listen_timeout")
@@ -410,15 +416,56 @@ async def test_silence_shows_a_prompt_and_the_interviewer_nudges(tmp_path):
     await session.close()
 
 
-async def test_prolonged_silence_ends_the_interview_as_abandoned(tmp_path):
-    session, capture, _ = make_session(tmp_path, listen_timeout=0.1, max_idle=2)
+async def test_three_silent_windows_defer_the_question_and_move_on(tmp_path):
+    session, capture, script = make_session(
+        tmp_path, listen_timeout=0.25, max_idle=3, question_timeouts=False
+    )
+    await session.start()
+    await until(
+        lambda: any("come back to that question at the end" in t for t in capture.texts()),
+        timeout=5.0,
+    )
+    await session.wait_idle()
+    assert capture.texts()[-1] == script.questions[1].text
+    assert session.planner.state.deferred == [script.questions[0].id]
+    assert session.planner.current.id == script.questions[1].id
+    assert any(t.text == "[no response]" for t in session.history)
+    assert not capture.has("ended")
+    await session.close()
+
+
+async def test_listening_time_follows_question_difficulty(tmp_path):
+    long_answer = " ".join(f"word{i}" for i in range(45))
+    session, capture, script = make_session(tmp_path, stt=MockSTT([long_answer]))
+    await session.start()
+    await session.wait_idle()
+    assert capture.mic_opens()[0]["timeout"] == 20.0
+    await say(session)
+    assert capture.texts()[-1] == script.questions[1].text
+    assert capture.mic_opens()[-1]["timeout"] == 90.0
+    await session.close()
+
+
+async def test_time_up_after_an_answer_wraps_up_gracefully(tmp_path):
+    session, capture, script = make_session(tmp_path, budget=0.2)
+    await session.start()
+    await session.wait_idle()
+    await asyncio.sleep(0.3)
+    await say(session)
+    assert any("end of our time" in t for t in capture.texts())
+    assert capture.texts()[-1] == " ".join(script.outro.split())
+    assert session.state is State.ENDED
+    assert session.planner.state.time_up is True
+
+
+async def test_time_up_during_silence_ends_politely(tmp_path):
+    session, capture, _ = make_session(
+        tmp_path, budget=0.1, listen_timeout=0.2, question_timeouts=False
+    )
     await session.start()
     await until(lambda: capture.has("ended"), timeout=4.0)
-    ended = next(e for e in capture.events if e["type"] == "ended")
-    assert ended["status"] == "abandoned"
-    assert ended["report"] is None
-    assert any("end the interview here" in t for t in capture.texts())
-    assert list(tmp_path.glob("*.json")) == []
+    assert any("end of our time" in t for t in capture.texts())
+    assert session.planner.state.time_up is True
 
 
 async def test_choice_repeat_repeats_the_question(tmp_path):
