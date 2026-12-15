@@ -7,6 +7,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 ROOT = Path(__file__).resolve().parent.parent
+TRUTHY = {"1", "true", "yes", "on"}
 
 
 @dataclass(frozen=True)
@@ -20,11 +21,21 @@ class Settings:
     interview_file: str = "interviews/sample_backend_engineer.yaml"
     host: str = "127.0.0.1"
     port: int = 8000
+    database_url: str = f"sqlite:///{ROOT / 'data' / 'parley.db'}"
+    app_env: str = "development"
+    base_url: str = "http://127.0.0.1:8000"
+    session_days: int = 7
+    invite_days: int = 7
+    cookie_secure: bool = False
 
     @property
     def interview_path(self) -> Path:
         path = Path(self.interview_file)
         return path if path.is_absolute() else ROOT / path
+
+    @property
+    def is_production(self) -> bool:
+        return self.app_env.lower() == "production"
 
     def require_groq_key(self) -> str:
         if not self.groq_api_key:
@@ -32,6 +43,13 @@ class Settings:
                 "GROQ_API_KEY is missing. Set it in .env or run with --mock."
             )
         return self.groq_api_key
+
+
+def _int(name: str, default: int) -> int:
+    try:
+        return int(os.getenv(name, str(default)))
+    except ValueError:
+        return default
 
 
 def load_settings() -> Settings:
@@ -46,5 +64,11 @@ def load_settings() -> Settings:
         tts_voice=os.getenv("TTS_VOICE", defaults.tts_voice),
         interview_file=os.getenv("INTERVIEW_FILE", defaults.interview_file),
         host=os.getenv("HOST", defaults.host),
-        port=int(os.getenv("PORT", str(defaults.port))),
+        port=_int("PORT", defaults.port),
+        database_url=os.getenv("DATABASE_URL", defaults.database_url),
+        app_env=os.getenv("PARLEY_ENV", defaults.app_env),
+        base_url=os.getenv("PARLEY_BASE_URL", defaults.base_url),
+        session_days=_int("PARLEY_SESSION_DAYS", defaults.session_days),
+        invite_days=_int("PARLEY_INVITE_DAYS", defaults.invite_days),
+        cookie_secure=os.getenv("PARLEY_COOKIE_SECURE", "").lower() in TRUTHY,
     )
