@@ -66,9 +66,10 @@ def test_several_deferred_questions_are_revisited_in_order():
     planner, _ = make_planner()
     planner.defer_current()
     planner.defer_current()
-    planner.next(answer())
     first = planner.next(answer())
-    assert first.type is ActionType.REVISIT and first.question.id == "q1"
+    assert first.type is ActionType.REVISIT
+    assert first.note == "first"
+    assert first.question.id == "q1"
     second = planner.next(answer("a"))
     assert second.type is ActionType.REVISIT
     assert second.note == "next"
