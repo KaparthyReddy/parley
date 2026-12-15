@@ -376,7 +376,11 @@ class InterviewSession:
 
     def _arm_timer(self, delay: float) -> None:
         self._cancel_timer()
-        task = asyncio.ensure_future(self._guard(self._timer(delay)))
+
+        async def run() -> None:
+            await self._guard(self._timer(delay))
+
+        task = asyncio.ensure_future(run())
         task.add_done_callback(self._log_task)
         self._timer_task = task
 
