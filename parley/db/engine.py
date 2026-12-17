@@ -10,6 +10,15 @@ from sqlalchemy.pool import StaticPool
 from .base import Base
 
 
+def ensure_sqlite_dir(url: str) -> None:
+    parsed = make_url(url)
+    if parsed.get_backend_name() != "sqlite":
+        return
+    if parsed.database in (None, "", ":memory:"):
+        return
+    Path(parsed.database).parent.mkdir(parents=True, exist_ok=True)
+
+
 def _sqlite_pragmas(dbapi_connection, _record) -> None:
     cursor = dbapi_connection.cursor()
     cursor.execute("PRAGMA foreign_keys=ON")
@@ -30,7 +39,7 @@ class Database:
             if parsed.database in (None, "", ":memory:"):
                 options["poolclass"] = StaticPool
             else:
-                Path(parsed.database).parent.mkdir(parents=True, exist_ok=True)
+                ensure_sqlite_dir(url)
         self.engine = create_engine(url, **options)
         if is_sqlite:
             event.listen(self.engine, "connect", _sqlite_pragmas)
