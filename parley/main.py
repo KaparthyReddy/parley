@@ -1,33 +1,29 @@
 from __future__ import annotations
 
 import argparse
-import contextlib
-import json
+import dataclasses
 import logging
 import os
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
 from .audio.turn_detector import TurnConfig
-from .config import ROOT, load_settings
+from .auth import sessions
+from .config import ROOT, Settings, load_settings
+from .db import Database
+from .db.migrate import upgrade
 from .dialogue.script import load_script
 from .providers.mock import MockLLM, MockSTT, MockTTS
-from .session import InterviewSession
+from .web.errors import install_handlers, install_security_headers
+from .web.routes import account, admin, auth, pages, room
 
 logging.basicConfig(level=logging.INFO)
 
 WEB_DIR = ROOT / "web"
-REPORT_DIR = ROOT / "reports"
-MAX_SESSIONS = int(os.getenv("MAX_SESSIONS", "50"))
+STATIC_DIR = ROOT / "parley" / "web" / "static"
 TRUTHY = {"1", "true", "yes"}
-
-
-def _number(value: object) -> float | None:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    return float(value)
 
 
 def _env_float(name: str, default: float) -> float:
@@ -44,19 +40,25 @@ def _env_int(name: str, default: int) -> int:
         return default
 
 
-def create_app(mock: bool | None = None) -> FastAPI:
+def create_app(
+    mock: bool | None = None,
+    *,
+    database_url: str | None = None,
+    settings: Settings | None = None,
+) -> FastAPI:
+    settings = settings or load_settings()
+    if database_url:
+        settings = dataclasses.replace(settings, database_url=database_url)
     use_mock = (
         mock if mock is not None else os.getenv("PARLEY_MOCK", "").lower() in TRUTHY
     )
-    settings = load_settings()
     script = load_script(settings.interview_path)
 
     silence_ms = int(_env_float("PARLEY_SILENCE_MS", 1200))
-    turn_config = TurnConfig(
-        base_silence_ms=silence_ms, patient_silence_ms=silence_ms + 600
-    )
     session_options = dict(
-        turn_config=turn_config,
+        turn_config=TurnConfig(
+            base_silence_ms=silence_ms, patient_silence_ms=silence_ms + 600
+        ),
         listen_timeout=_env_float("PARLEY_LISTEN_TIMEOUT", 20.0),
         interject_timeout=_env_float("PARLEY_INTERJECT_TIMEOUT", 15.0),
         max_idle=_env_int("PARLEY_MAX_IDLE", 3),
@@ -65,6 +67,11 @@ def create_app(mock: bool | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        upgrade(settings.database_url)
+        db = Database(settings.database_url)
+        with db.session() as s:
+            sessions.purge_expired(s)
+        app.state.db = db
         if use_mock:
             app.state.providers = (MockLLM(), MockSTT(), MockTTS())
         else:
@@ -78,9 +85,22 @@ def create_app(mock: bool | None = None) -> FastAPI:
             aclose = getattr(provider, "aclose", None)
             if aclose is not None:
                 await aclose()
+        db.dispose()
 
-    app = FastAPI(title="Parley", lifespan=lifespan)
+    app = FastAPI(
+        title="Parley",
+        lifespan=lifespan,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
+    app.state.settings = settings
+    app.state.script = script
+    app.state.session_options = session_options
     app.state.active = 0
+
+    install_security_headers(app, settings)
+    install_handlers(app)
 
     @app.get("/health")
     async def health() -> dict:
@@ -90,92 +110,16 @@ def create_app(mock: bool | None = None) -> FastAPI:
             "mock": use_mock,
         }
 
-    @app.get("/api/interview")
-    async def interview() -> dict:
-        return {
-            "title": script.title,
-            "company": script.company,
-            "role": script.role,
-            "interviewer": script.interviewer_name,
-            "time_budget_seconds": script.time_budget_seconds,
-            "questions": len(script.questions),
-        }
+    app.include_router(auth.router)
+    app.include_router(account.router)
+    app.include_router(admin.router)
+    app.include_router(pages.router)
+    app.include_router(room.router)
 
-    @app.websocket("/ws")
-    async def ws_endpoint(ws: WebSocket) -> None:
-        await ws.accept()
-        if app.state.active >= MAX_SESSIONS:
-            await ws.send_json({"type": "error", "message": "server busy"})
-            await ws.close(code=1013)
-            return
-        app.state.active += 1
-        llm, stt, tts = app.state.providers
-        session = InterviewSession(
-            script,
-            llm,
-            stt,
-            tts,
-            ws.send_json,
-            ws.send_bytes,
-            report_dir=REPORT_DIR,
-            **session_options,
-        )
-        try:
-            while True:
-                message = await ws.receive()
-                if message["type"] == "websocket.disconnect":
-                    break
-                data = message.get("bytes")
-                if data is not None:
-                    await session.on_audio(data)
-                    continue
-                text = message.get("text")
-                if not text:
-                    continue
-                try:
-                    payload = json.loads(text)
-                except json.JSONDecodeError:
-                    continue
-                if not isinstance(payload, dict):
-                    continue
-                kind = payload.get("type")
-                if kind == "start":
-                    review = payload.get("review")
-                    await session.start(
-                        playback_ack=bool(payload.get("playback_ack")),
-                        review=review if isinstance(review, bool) else None,
-                    )
-                elif kind == "playback_idle":
-                    count = payload.get("count")
-                    if isinstance(count, int) and not isinstance(count, bool):
-                        await session.on_playback_idle(count)
-                elif kind == "confirm":
-                    await session.on_confirm()
-                elif kind == "retry":
-                    await session.on_retry()
-                elif kind == "choose":
-                    await session.on_choose(payload.get("option"))
-                elif kind == "interrupt":
-                    await session.on_interrupt(_number(payload.get("progress")))
-                elif kind == "interrupt_cancel":
-                    await session.on_interrupt_cancel()
-                elif kind == "stop":
-                    break
-        except WebSocketDisconnect:
-            pass
-        finally:
-            await session.close()
-            app.state.active -= 1
-            with contextlib.suppress(Exception):
-                await ws.close()
-
+    if STATIC_DIR.exists():
+        app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
     if WEB_DIR.exists():
-        app.mount("/", StaticFiles(directory=WEB_DIR, html=True), name="web")
-    else:
-
-        @app.get("/")
-        async def root() -> dict:
-            return {"service": "parley", "status": "web client not installed yet"}
+        app.mount("/", StaticFiles(directory=WEB_DIR), name="room-assets")
 
     return app
 
