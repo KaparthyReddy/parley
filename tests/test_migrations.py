@@ -34,3 +34,9 @@ def test_downgrade_removes_everything(tmp_path):
     engine = create_engine(url)
     assert set(inspect(engine).get_table_names()) <= {"alembic_version"}
     engine.dispose()
+
+
+def test_upgrade_creates_a_missing_database_directory(tmp_path):
+    target = tmp_path / "does" / "not" / "exist" / "migrated.db"
+    upgrade(f"sqlite:///{target}")
+    assert target.exists()
