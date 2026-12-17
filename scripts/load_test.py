@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import json
 import math
+import re
 import struct
 import time
 from dataclasses import dataclass, field
@@ -25,6 +26,7 @@ TONE = struct.pack(
     ],
 )
 SILENCE = bytes(CHUNK_SAMPLES * 2)
+CSRF_FIELD = re.compile(r'name="csrf" value="([^"]+)"')
 
 
 class Busy(Exception):
@@ -38,6 +40,33 @@ class Result:
     error: str | None = None
     turns: int = 0
     latencies: list[float] = field(default_factory=list)
+
+
+def cookie_pair(headers: httpx.Headers, name: str) -> str | None:
+    for header in headers.get_list("set-cookie"):
+        if header.startswith(name + "="):
+            return header.split(";", 1)[0]
+    return None
+
+
+async def sign_in(base: str, email: str, password: str) -> str:
+    async with httpx.AsyncClient(base_url=base, follow_redirects=False, timeout=15) as client:
+        page = await client.get("/login")
+        match = CSRF_FIELD.search(page.text)
+        pre = cookie_pair(page.headers, "parley_csrf")
+        if not match or not pre:
+            raise SystemExit("Could not find the login form. Is the server running?")
+        response = await client.post(
+            "/login",
+            data={"email": email, "password": password, "csrf": match.group(1)},
+            headers={"Cookie": pre},
+        )
+        cookie = cookie_pair(response.headers, "parley_session")
+        if response.status_code != 303 or not cookie:
+            raise SystemExit(
+                f"Sign-in failed ({response.status_code}). Check --email and --password."
+            )
+        return cookie
 
 
 async def reader(ws, queue: asyncio.Queue) -> None:
@@ -67,8 +96,8 @@ async def wait_for(queue: asyncio.Queue, predicate, timeout: float):
             return arrived, event
 
 
-def is_state(name: str):
-    return lambda e: e.get("type") == "state" and e.get("state") == name
+def is_mic_open(event: dict) -> bool:
+    return event.get("type") == "mic" and bool(event.get("open"))
 
 
 def closed_as_busy(exc: ConnectionClosed) -> bool:
@@ -84,20 +113,27 @@ async def send_audio(ws, chunk: bytes, seconds: float, pace: bool) -> None:
         await asyncio.sleep(CHUNK_SECONDS if pace else 0)
 
 
-async def run_client(url: str, turns: int, pace: bool, delay: float) -> Result:
+async def run_client(
+    url: str, cookie: str, turns: int, pace: bool, delay: float
+) -> Result:
     result = Result()
     await asyncio.sleep(delay)
     queue: asyncio.Queue = asyncio.Queue()
     try:
-        async with websockets.connect(url, max_size=None, open_timeout=15) as ws:
+        async with websockets.connect(
+            url,
+            max_size=None,
+            open_timeout=15,
+            additional_headers={"Cookie": cookie},
+        ) as ws:
             task = asyncio.create_task(reader(ws, queue))
             try:
                 await ws.send(json.dumps({"type": "start"}))
-                await wait_for(queue, is_state("listening"), 30)
+                await wait_for(queue, is_mic_open, 30)
                 for _ in range(turns):
                     await send_audio(ws, TONE, 1.0, pace)
                     t0 = time.perf_counter()
-                    await send_audio(ws, SILENCE, 1.4, pace)
+                    await send_audio(ws, SILENCE, 1.6, pace)
                     arrived, _ = await wait_for(
                         queue, lambda e: e.get("type") == "agent_text", 20
                     )
@@ -105,7 +141,7 @@ async def run_client(url: str, turns: int, pace: bool, delay: float) -> Result:
                     result.turns += 1
                     _, event = await wait_for(
                         queue,
-                        lambda e: is_state("listening")(e) or e.get("type") == "ended",
+                        lambda e: is_mic_open(e) or e.get("type") == "ended",
                         20,
                     )
                     if event.get("type") == "ended":
@@ -154,7 +190,7 @@ def summarize(results: list[Result], wall: float, pace: bool, health: dict | Non
             f"p95 {percentile(latencies, 95):.0f} ms, max {max(latencies):.0f} ms"
         )
         if pace:
-            print("(paced mode: includes the ~800 ms endpointing wait)")
+            print("(paced mode: includes the endpointing wait)")
     print(f"wall time:          {wall:.1f} s")
     if health is not None:
         print(f"server active sessions after run: {health.get('active_sessions')}")
@@ -162,19 +198,20 @@ def summarize(results: list[Result], wall: float, pace: bool, health: dict | Non
 
 
 async def main_async(args: argparse.Namespace) -> int:
+    base = args.url.replace("ws://", "http://").replace("wss://", "https://")
+    base = base.rsplit("/ws", 1)[0]
+    cookie = await sign_in(base, args.email, args.password)
     pace = not args.no_pace
     started = time.perf_counter()
     results = await asyncio.gather(
         *[
-            run_client(args.url, args.turns, pace, i * args.ramp)
+            run_client(args.url, cookie, args.turns, pace, i * args.ramp)
             for i in range(args.clients)
         ]
     )
     wall = time.perf_counter() - started
     health = None
     try:
-        base = args.url.replace("ws://", "http://").replace("wss://", "https://")
-        base = base.rsplit("/ws", 1)[0]
         async with httpx.AsyncClient(timeout=5) as client:
             health = (await client.get(base + "/health")).json()
     except Exception:
@@ -185,6 +222,8 @@ async def main_async(args: argparse.Namespace) -> int:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--url", default="ws://127.0.0.1:8000/ws")
+    parser.add_argument("--email", default="candidate@example.com")
+    parser.add_argument("--password", required=True)
     parser.add_argument("--clients", type=int, default=20)
     parser.add_argument("--turns", type=int, default=3)
     parser.add_argument("--ramp", type=float, default=0.05)
