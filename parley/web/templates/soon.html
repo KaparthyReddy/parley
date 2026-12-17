@@ -1,0 +1,10 @@
+{% extends "app.html" %}
+{% block title %}{{ item.label }} - Parley{% endblock %}
+{% block content %}
+<div class="page-head"><h1>{{ item.label }}</h1></div>
+<section class="panel">
+  <p><span class="tag">Planned for batch {{ item.soon }}</span></p>
+  <p>{{ item.blurb }}</p>
+  <p class="muted small">This part of the platform is not built yet. The roadmap is in docs/PRODUCT_PLAN.md.</p>
+</section>
+{% endblock %}
