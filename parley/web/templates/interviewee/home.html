@@ -1,0 +1,19 @@
+{% extends "app.html" %}
+{% block title %}Home - Parley{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>Welcome, {{ user.name }}</h1>
+  <p class="muted">Your scheduled interviews will appear here.</p>
+</div>
+
+<section class="panel">
+  <h2>Today</h2>
+  <p class="muted">Nothing is scheduled yet. Scheduling arrives with the admin tools.</p>
+</section>
+
+<section class="panel">
+  <h2>Try the interview room</h2>
+  <p>Take the demo interview to see how it works. Use your speakers or headphones.</p>
+  <a class="button primary" href="/room">Open interview room</a>
+</section>
+{% endblock %}
