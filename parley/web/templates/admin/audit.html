@@ -1,0 +1,45 @@
+{% extends "app.html" %}
+{% block title %}Audit log - Parley{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>Audit log</h1>
+  <p class="muted">Sign-ins, account changes and invitations. Times are in UTC.</p>
+</div>
+
+<section class="panel">
+  <form method="get" action="/admin/audit" class="filter-row">
+    <select name="prefix">
+      <option value="">All actions</option>
+      {% for f in filters %}<option value="{{ f }}"{% if f == prefix %} selected{% endif %}>{{ f|title }}</option>{% endfor %}
+    </select>
+    <button type="submit">Filter</button>
+  </form>
+
+  {% if rows %}
+  <table class="log">
+    <thead><tr><th>Time</th><th>Who</th><th>Action</th><th>Target</th><th>Details</th><th>IP</th></tr></thead>
+    <tbody>
+    {% for row in rows %}
+      {% set e = row.entry %}
+      <tr>
+        <td>{{ e.created_at|dt }}</td>
+        <td>{{ row.actor or '-' }}</td>
+        <td><code>{{ e.action }}</code></td>
+        <td>{% if e.target_type %}{{ e.target_type }} {{ e.target_id }}{% else %}-{% endif %}</td>
+        <td class="detail">{{ e.detail or '' }}</td>
+        <td>{{ e.ip or '' }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted">No entries.</p>
+  {% endif %}
+
+  <div class="pager">
+    {% if page_no > 1 %}<a href="/admin/audit?page={{ page_no - 1 }}{% if prefix %}&amp;prefix={{ prefix }}{% endif %}">Newer</a>{% endif %}
+    <span class="muted small">Page {{ page_no }}</span>
+    {% if has_next %}<a href="/admin/audit?page={{ page_no + 1 }}{% if prefix %}&amp;prefix={{ prefix }}{% endif %}">Older</a>{% endif %}
+  </div>
+</section>
+{% endblock %}
