@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block body_class %}shell{% endblock %}
+{% block body %}
+<aside class="sidebar">
+  <div class="brand">Parley</div>
+  <nav class="nav">
+    {% for item in nav %}
+    <a href="{{ item.path }}" class="nav-link{% if item.active %} active{% endif %}">
+      <span>{{ item.label }}</span>
+      {% if item.soon %}<span class="badge">soon</span>{% endif %}
+    </a>
+    {% endfor %}
+  </nav>
+  <div class="sidebar-foot">
+    <a href="/account" class="nav-link{% if path == '/account' %} active{% endif %}"><span>Account</span></a>
+    <div class="who"><strong>{{ user.name }}</strong><span>{{ user.role|title }}</span></div>
+    <form method="post" action="/logout">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button type="submit" class="link-btn">Sign out</button>
+    </form>
+  </div>
+</aside>
+<main class="content">
+  {% if notice %}<div class="flash ok">{{ notice }}</div>{% endif %}
+  {% if error %}<div class="flash err">{{ error }}</div>{% endif %}
+  {% block content %}{% endblock %}
+</main>
+{% endblock %}
