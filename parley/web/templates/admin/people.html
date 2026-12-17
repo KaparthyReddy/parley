@@ -1,0 +1,113 @@
+{% extends "app.html" %}
+{% block title %}People - Parley{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>People</h1>
+  <p class="muted">Invite admins, evaluators and candidates. You send the invitation link yourself; email sending is not set up.</p>
+</div>
+
+{% if new_link %}
+<section class="panel highlight">
+  <h2>Invitation link</h2>
+  <p class="muted small">Shown only once. Copy it now and send it to the invitee.</p>
+  <div class="copy-row">
+    <input id="invite-link" type="text" readonly value="{{ new_link }}">
+    <button type="button" data-copy="invite-link">Copy</button>
+  </div>
+</section>
+{% endif %}
+
+<section class="panel">
+  <h2>Invite someone</h2>
+  <form method="post" action="/admin/people/invite" class="grid-form">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label>Name<input type="text" name="name" maxlength="200" required></label>
+    <label>Email<input type="email" name="email" maxlength="320" required></label>
+    <label>Role
+      <select name="role">
+        {% for r in roles %}<option value="{{ r }}"{% if r == 'interviewee' %} selected{% endif %}>{{ r|title }}</option>{% endfor %}
+      </select>
+    </label>
+    <label>Valid for (days)<input type="number" name="days" min="1" max="30" value="{{ default_days }}"></label>
+    <button type="submit" class="primary">Create invitation</button>
+  </form>
+</section>
+
+<section class="panel" id="invites">
+  <h2>Pending invitations <span class="count">{{ pending|length }}</span></h2>
+  {% if pending %}
+  <table>
+    <thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Expires</th><th></th></tr></thead>
+    <tbody>
+    {% for invite in pending %}
+      <tr>
+        <td>{{ invite.name }}</td>
+        <td>{{ invite.email }}</td>
+        <td><span class="tag">{{ invite.role|title }}</span></td>
+        <td>{{ invite.expires_at|dt }}</td>
+        <td class="actions">
+          <form method="post" action="/admin/invites/{{ invite.id }}/regenerate">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <button type="submit">New link</button>
+          </form>
+          <form method="post" action="/admin/invites/{{ invite.id }}/revoke" data-confirm="Revoke the invitation for {{ invite.email }}?">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <button type="submit" class="danger">Revoke</button>
+          </form>
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted">No pending invitations.</p>
+  {% endif %}
+</section>
+
+<section class="panel">
+  <h2>Users <span class="count">{{ people|length }}</span></h2>
+  <form method="get" action="/admin/people" class="filter-row">
+    <input type="search" name="q" value="{{ q }}" placeholder="Search name or email">
+    <select name="role">
+      <option value="">All roles</option>
+      {% for r in roles %}<option value="{{ r }}"{% if r == role_filter %} selected{% endif %}>{{ r|title }}</option>{% endfor %}
+    </select>
+    <button type="submit">Filter</button>
+  </form>
+  {% if people %}
+  <table>
+    <thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Status</th><th>Last sign-in</th><th></th></tr></thead>
+    <tbody>
+    {% for person in people %}
+      <tr>
+        <td>{{ person.name }}</td>
+        <td>{{ person.email }}</td>
+        <td><span class="tag">{{ person.role|title }}</span></td>
+        <td><span class="tag {{ 'ok' if person.status == 'active' else 'off' }}">{{ person.status|title }}</span></td>
+        <td>{{ person.last_login_at|dt("Never") }}</td>
+        <td class="actions">
+          {% if person.id == user.id %}
+          <span class="muted small">You</span>
+          {% elif person.status == 'active' %}
+          <form method="post" action="/admin/people/{{ person.id }}/status" data-confirm="Disable {{ person.name }}? They will be signed out immediately.">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <input type="hidden" name="status" value="disabled">
+            <button type="submit" class="danger">Disable</button>
+          </form>
+          {% else %}
+          <form method="post" action="/admin/people/{{ person.id }}/status">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <input type="hidden" name="status" value="active">
+            <button type="submit">Enable</button>
+          </form>
+          {% endif %}
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted">No users match.</p>
+  {% endif %}
+</section>
+{% endblock %}
