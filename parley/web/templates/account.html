@@ -1,0 +1,42 @@
+{% extends "app.html" %}
+{% block title %}Account - Parley{% endblock %}
+{% block content %}
+<div class="page-head"><h1>Account</h1></div>
+
+<section class="panel">
+  <h2>Profile</h2>
+  <dl class="kv">
+    <dt>Name</dt><dd>{{ user.name }}</dd>
+    <dt>Email</dt><dd>{{ user.email }}</dd>
+    <dt>Role</dt><dd>{{ user.role|title }}</dd>
+    <dt>Last sign-in</dt><dd>{{ user.last_login_at|dt("Never") }}</dd>
+  </dl>
+</section>
+
+<section class="panel">
+  <h2>Change password</h2>
+  <form method="post" action="/account/password" class="stack narrow">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label>Current password
+      <input type="password" name="current_password" autocomplete="current-password" required>
+    </label>
+    <label>New password
+      <input type="password" name="new_password" autocomplete="new-password" minlength="10" required>
+    </label>
+    <label>Confirm new password
+      <input type="password" name="confirm_password" autocomplete="new-password" minlength="10" required>
+    </label>
+    <p class="muted small">At least 10 characters. Changing it signs you out of your other devices.</p>
+    <button type="submit" class="primary">Update password</button>
+  </form>
+</section>
+
+<section class="panel">
+  <h2>Devices</h2>
+  <p>You have {{ active_sessions }} active session{{ '' if active_sessions == 1 else 's' }}.</p>
+  <form method="post" action="/account/signout-others" data-confirm="Sign out of all your other devices?">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <button type="submit">Sign out other devices</button>
+  </form>
+</section>
+{% endblock %}
