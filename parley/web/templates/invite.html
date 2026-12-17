@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}Accept invitation - Parley{% endblock %}
+{% block body_class %}auth{% endblock %}
+{% block body %}
+<main class="auth-card">
+  <h1 class="brand">Parley</h1>
+  {% if valid %}
+  <p class="muted">You have been invited as <strong>{{ invite_role|title }}</strong>. Choose a password to finish setting up your account.</p>
+  {% if error %}<div class="flash err">{{ error }}</div>{% endif %}
+  <form method="post" class="stack">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label>Email
+      <input type="email" value="{{ invite_email }}" readonly>
+    </label>
+    <label>Your name
+      <input type="text" name="name" value="{{ invite_name }}" maxlength="200" required>
+    </label>
+    <label>Password
+      <input type="password" name="password" autocomplete="new-password" minlength="10" required>
+    </label>
+    <label>Confirm password
+      <input type="password" name="confirm" autocomplete="new-password" minlength="10" required>
+    </label>
+    <p class="muted small">At least 10 characters.</p>
+    <button type="submit" class="primary">Create account</button>
+  </form>
+  {% else %}
+  <div class="flash err">This invitation link is invalid or has expired.</div>
+  <p class="muted">Ask your administrator to send you a new link.</p>
+  <p><a href="/login">Go to sign in</a></p>
+  {% endif %}
+</main>
+{% endblock %}
