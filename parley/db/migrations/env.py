@@ -5,6 +5,7 @@ from sqlalchemy import create_engine, pool
 
 from parley.db import models  # noqa: F401
 from parley.db.base import Base
+from parley.db.engine import ensure_sqlite_dir
 
 config = context.config
 
@@ -36,7 +37,9 @@ def run_migrations_offline() -> None:
 
 
 def run_migrations_online() -> None:
-    engine = create_engine(_database_url(), poolclass=pool.NullPool)
+    url = _database_url()
+    ensure_sqlite_dir(url)
+    engine = create_engine(url, poolclass=pool.NullPool)
     with engine.connect() as connection:
         context.configure(
             connection=connection,
