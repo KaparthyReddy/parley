@@ -1,0 +1,9 @@
+<div class="page-head">
+  <h1>{{ interview.title }} <span class="tag {{ 'ok' if interview.status == 'published' else '' }}">{{ interview.status|title }}</span></h1>
+  <p class="muted"><a href="/admin/sessions/{{ drive.id }}">{{ drive.name }}</a> &middot; Round {{ interview.round_no }} &middot; {{ interview.role_title }}</p>
+</div>
+<nav class="tabs">
+  <a class="tab{% if tab == 'overview' %} active{% endif %}" href="/admin/interviews/{{ interview.id }}">Settings</a>
+  <a class="tab{% if tab == 'questions' %} active{% endif %}" href="/admin/interviews/{{ interview.id }}/questions">Questions <span class="count">{{ n_questions }}</span></a>
+  <a class="tab{% if tab == 'schedule' %} active{% endif %}" href="/admin/interviews/{{ interview.id }}/schedule">Schedule</a>
+</nav>
