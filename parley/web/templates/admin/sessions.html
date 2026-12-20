@@ -1,0 +1,39 @@
+{% extends "app.html" %}
+{% block title %}Sessions - Parley{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>Sessions</h1>
+  <p class="muted">A session is a recruitment window such as SDE-1, SDE-2, Remedials or Backups. Interviews belong to a session and run inside its dates.</p>
+</div>
+
+<section class="panel">
+  <h2>Create a session</h2>
+  <form method="post" action="/admin/sessions" class="grid-form">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    {% include "admin/_session_fields.html" %}
+    <button type="submit" class="primary">Create session</button>
+  </form>
+</section>
+
+<section class="panel">
+  <h2>All sessions <span class="count">{{ rows|length }}</span></h2>
+  {% if rows %}
+  <table>
+    <thead><tr><th>Name</th><th>Type</th><th>Dates</th><th>Default duration</th><th>Interviews</th></tr></thead>
+    <tbody>
+    {% for row in rows %}
+      <tr>
+        <td><a href="/admin/sessions/{{ row.drive.id }}">{{ row.drive.name }}</a></td>
+        <td><span class="tag">{{ row.drive.kind|title }}</span></td>
+        <td>{{ row.drive.starts_on }} to {{ row.drive.ends_on }}</td>
+        <td>{% if row.drive.default_duration_minutes %}{{ row.drive.default_duration_minutes }} min{% else %}-{% endif %}</td>
+        <td>{{ row.interviews }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted">No sessions yet.</p>
+  {% endif %}
+</section>
+{% endblock %}
