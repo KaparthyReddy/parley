@@ -1,0 +1,49 @@
+{% extends "app.html" %}
+{% block title %}{{ drive.name }} - Parley{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>{{ drive.name }} <span class="tag">{{ drive.kind|title }}</span></h1>
+  <p class="muted"><a href="/admin/sessions">All sessions</a></p>
+</div>
+
+<section class="panel">
+  <h2>Details</h2>
+  <form method="post" action="/admin/sessions/{{ drive.id }}" class="grid-form">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    {% include "admin/_session_fields.html" %}
+    <button type="submit" class="primary">Save changes</button>
+  </form>
+</section>
+
+<section class="panel">
+  <h2>Interviews <span class="count">{{ rows|length }}</span></h2>
+  {% if rows %}
+  <table>
+    <thead><tr><th>Title</th><th>Round</th><th>Status</th><th>Questions</th><th>Scheduled</th></tr></thead>
+    <tbody>
+    {% for row in rows %}
+      <tr>
+        <td><a href="/admin/interviews/{{ row.interview.id }}">{{ row.interview.title }}</a></td>
+        <td>{{ row.interview.round_no }}</td>
+        <td><span class="tag {{ 'ok' if row.interview.status == 'published' else '' }}">{{ row.interview.status|title }}</span></td>
+        <td>{{ row.questions }}</td>
+        <td>{{ row.slots }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted">No interviews in this session yet.</p>
+  {% endif %}
+  <p><a class="button primary" href="/admin/interviews/new?session={{ drive.id }}">Create new interview</a></p>
+</section>
+
+<section class="panel">
+  <h2>Delete this session</h2>
+  <p class="muted small">Only possible once it has no interviews.</p>
+  <form method="post" action="/admin/sessions/{{ drive.id }}/delete" data-confirm="Delete the session {{ drive.name }}?">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <button type="submit" class="danger">Delete session</button>
+  </form>
+</section>
+{% endblock %}
