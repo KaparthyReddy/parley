@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Request
 
+from ...services import slots
 from ..deps import get_db, require
 from ..nav import NAV, NavItem
 from ..render import render
@@ -13,7 +14,16 @@ router = APIRouter()
 def home(request: Request):
     with get_db(request).session() as s:
         ctx = require(request, s, "interviewee")
-        return render(request, "interviewee/home.html", ctx=ctx)
+        upcoming = slots.candidate_upcoming(s, ctx.user)
+        return render(request, "interviewee/home.html", ctx=ctx, upcoming=upcoming)
+
+
+@router.get("/evaluator/assigned")
+def assigned(request: Request):
+    with get_db(request).session() as s:
+        ctx = require(request, s, "evaluator")
+        rows = slots.evaluator_assignments(s, ctx.user)
+        return render(request, "evaluator/assigned.html", ctx=ctx, rows=rows)
 
 
 def _soon_handler(role: str, item: NavItem):
