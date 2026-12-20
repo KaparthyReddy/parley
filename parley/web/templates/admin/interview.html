@@ -1,0 +1,67 @@
+{% extends "app.html" %}
+{% block title %}{{ interview.title }} - Parley{% endblock %}
+{% block content %}
+{% include "admin/_interview_head.html" %}
+
+<section class="panel">
+  <h2>Length and questions</h2>
+  <p>
+    Duration <strong>{{ est.minutes }} min</strong>{% if not interview.duration_minutes %} (from the session){% endif %}.
+    {% if est.pool %}
+    The interviewer asks <strong>{{ est.target }}</strong> of {{ est.pool }} question{{ '' if est.pool == 1 else 's' }}{% if not interview.question_count %}, decided from the duration{% endif %}, in the order you set.
+    Estimated answer time: {{ (est.seconds / 60)|round(1) }} min.
+    {% else %}
+    No questions yet. Add them on the Questions tab.
+    {% endif %}
+  </p>
+  {% if est.pool and not est.fits %}
+  <div class="flash err">The estimated answer time is longer than the duration. Raise the duration, ask fewer questions, or mark some as optional.</div>
+  {% endif %}
+  {% if est.capped %}
+  <p class="hint">You asked for more questions than exist, so all {{ est.pool }} will be asked.</p>
+  {% endif %}
+  <p class="hint">Time limit applies to {% if interview.scope == 'day' %}{{ interview.day }} only{% else %}the whole session{% endif %}. Candidates get {{ interview.retries_max }} retr{{ 'y' if interview.retries_max == 1 else 'ies' }} per answer.</p>
+</section>
+
+<section class="panel">
+  <h2>Status</h2>
+  <div class="row">
+    {% if interview.status == 'draft' %}
+    <form method="post" action="/admin/interviews/{{ interview.id }}/publish">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button type="submit" class="primary">Publish</button>
+    </form>
+    {% else %}
+    <form method="post" action="/admin/interviews/{{ interview.id }}/unpublish" data-confirm="Unpublish this interview? Candidates will no longer see it.">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button type="submit">Unpublish to edit</button>
+    </form>
+    {% endif %}
+    {% if est.pool %}<a class="button" href="/room?interview={{ interview.id }}">Preview as a candidate</a>{% endif %}
+  </div>
+  <p class="hint">Publishing locks the settings and questions and lets you schedule candidates. The preview runs this interview for real, without saving anything for evaluators.</p>
+</section>
+
+<section class="panel">
+  <h2>Settings</h2>
+  <form method="post" action="/admin/interviews/{{ interview.id }}">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <fieldset class="plain"{% if locked %} disabled{% endif %}>
+      <div class="grid-form">
+        {% include "admin/_interview_fields.html" %}
+        <button type="submit" class="primary">Save settings</button>
+      </div>
+    </fieldset>
+  </form>
+  {% if locked %}<p class="hint">Unpublish the interview to change these settings.</p>{% endif %}
+</section>
+
+<section class="panel">
+  <h2>Delete</h2>
+  <p class="muted small">Only drafts without scheduled candidates can be deleted.</p>
+  <form method="post" action="/admin/interviews/{{ interview.id }}/delete" data-confirm="Delete {{ interview.title }} and all its questions?">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <button type="submit" class="danger">Delete interview</button>
+  </form>
+</section>
+{% endblock %}
