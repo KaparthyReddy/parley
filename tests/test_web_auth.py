@@ -1,9 +1,6 @@
-import dataclasses
-
 import pytest
 from fastapi.testclient import TestClient
 
-from parley.config import load_settings
 from parley.main import create_app
 from parley.services import users
 from tests.conftest import PASSWORD, web_settings
@@ -57,12 +54,7 @@ def test_the_session_cookie_is_hardened(web):
 
 
 def test_cookies_are_secure_when_configured(tmp_path):
-    settings = web_settings(tmp_path, ) if False else dataclasses.replace(
-        load_settings(),
-        cookie_secure=True,
-        database_url=f"sqlite:///{tmp_path / 'secure.db'}",
-    )
-    app = create_app(mock=True, settings=settings)
+    app = create_app(mock=True, settings=web_settings(tmp_path, cookie_secure=True))
     with TestClient(app) as client:
         response = client.get("/login")
         headers = response.headers.get_list("set-cookie")
@@ -176,7 +168,7 @@ def test_signed_in_pages_are_not_cached(web):
 @pytest.mark.parametrize(
     "email, path",
     [
-        ("admin@example.com", "/admin/sessions"),
+        ("admin@example.com", "/admin/documents"),
         ("eve@example.com", "/evaluator/drafts"),
         ("ian@example.com", "/interviews"),
     ],
