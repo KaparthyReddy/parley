@@ -3,12 +3,29 @@
 {% block content %}
 <div class="page-head">
   <h1>Welcome, {{ user.name }}</h1>
-  <p class="muted">Your scheduled interviews will appear here.</p>
+  <p class="muted">Your scheduled interviews appear here.</p>
 </div>
 
 <section class="panel">
-  <h2>Today</h2>
-  <p class="muted">Nothing is scheduled yet. Scheduling arrives with the admin tools.</p>
+  <h2>Upcoming <span class="count">{{ upcoming|length }}</span></h2>
+  {% if upcoming %}
+  <table>
+    <thead><tr><th>Interview</th><th>Session</th><th>You can join between</th><th>Length</th></tr></thead>
+    <tbody>
+    {% for row in upcoming %}
+      <tr>
+        <td>{{ row.interview.title }}</td>
+        <td>{{ row.drive.name }}</td>
+        <td>{{ row.slot.window_start|local }}<br>and {{ row.slot.window_end|local }}</td>
+        <td>{{ row.minutes }} min</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <p class="hint">Joining a scheduled interview opens in the next update. Until then you can try the demo below.</p>
+  {% else %}
+  <p class="muted">Nothing is scheduled for you yet.</p>
+  {% endif %}
 </section>
 
 <section class="panel">
