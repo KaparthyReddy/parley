@@ -1,0 +1,29 @@
+{% extends "app.html" %}
+{% block title %}New interview - Parley{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>Create new interview</h1>
+  <p class="muted"><a href="/admin/interviews">All interviews</a></p>
+</div>
+
+{% if not drive_rows %}
+<section class="panel">
+  <p>You need a session first.</p>
+  <a class="button primary" href="/admin/sessions">Create a session</a>
+</section>
+{% else %}
+<section class="panel">
+  <form method="post" action="/admin/interviews/new" class="grid-form">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label>Session
+      <select name="drive_id" required>
+        <option value="">Choose a session</option>
+        {% for row in drive_rows %}<option value="{{ row.drive.id }}"{% if form.drive_id|string == row.drive.id|string %} selected{% endif %}>{{ row.drive.name }} ({{ row.drive.starts_on }} to {{ row.drive.ends_on }})</option>{% endfor %}
+      </select>
+    </label>
+    {% include "admin/_interview_fields.html" %}
+    <button type="submit" class="primary">Create interview</button>
+  </form>
+</section>
+{% endif %}
+{% endblock %}
