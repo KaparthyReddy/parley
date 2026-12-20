@@ -1,0 +1,49 @@
+<label>Title
+  <input type="text" name="title" maxlength="200" value="{{ form.title or '' }}" required placeholder="SDE-1 Round 1">
+</label>
+<label>Role
+  <input type="text" name="role_title" maxlength="200" value="{{ form.role_title or '' }}" required placeholder="Software Engineer">
+</label>
+<label>Round
+  <input type="number" name="round_no" min="1" max="20" value="{{ form.round_no or 1 }}">
+</label>
+<label>Duration (minutes)
+  <input type="number" name="duration" min="1" max="240" value="{{ form.duration or '' }}" placeholder="Session default">
+</label>
+<label>Time limit applies to
+  <select name="scope">
+    <option value="session"{% if (form.scope or 'session') == 'session' %} selected{% endif %}>The whole session</option>
+    <option value="day"{% if form.scope == 'day' %} selected{% endif %}>One day only</option>
+  </select>
+</label>
+<label>Day (only if one day)
+  <input type="date" name="day" value="{{ form.day or '' }}">
+</label>
+<label>Number of questions
+  <input type="number" name="question_count" min="1" max="50" value="{{ form.question_count or '' }}" placeholder="Decided from the duration">
+</label>
+<label>Retry limit
+  <input type="number" name="retries_max" min="0" max="10" value="{{ form.retries_max or 3 }}">
+</label>
+<label>Think time
+  <select name="think_policy">
+    <option value="difficulty"{% if (form.think_policy or 'difficulty') == 'difficulty' %} selected{% endif %}>By question difficulty</option>
+    <option value="fixed"{% if form.think_policy == 'fixed' %} selected{% endif %}>One fixed value</option>
+  </select>
+</label>
+<label>Fixed think time (seconds)
+  <input type="number" name="think_fixed" min="5" max="600" value="{{ form.think_fixed or '' }}">
+</label>
+<label>Interviewer name
+  <input type="text" name="interviewer_name" maxlength="40" value="{{ form.interviewer_name or 'Alex' }}">
+</label>
+<label class="span-2">Persona
+  <textarea name="persona" rows="3" maxlength="1000">{{ form.persona or '' }}</textarea>
+</label>
+<label class="span-2">Opening
+  <textarea name="intro" rows="3" maxlength="2000">{{ form.intro or '' }}</textarea>
+</label>
+<label class="span-2">Closing
+  <textarea name="outro" rows="3" maxlength="2000">{{ form.outro or '' }}</textarea>
+</label>
+<p class="hint span-2">In the opening and closing you can use {name}, {role}, {company} and {minutes}. Leave a field empty to restore its default. Retry limit 0 sends every answer without review.</p>
