@@ -1,0 +1,29 @@
+{% extends "app.html" %}
+{% block title %}Assigned - Parley{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>Assigned to you</h1>
+  <p class="muted">Candidates you will review. Reviewing opens in a later update, once interviews can be recorded.</p>
+</div>
+
+<section class="panel">
+  {% if rows %}
+  <table>
+    <thead><tr><th>Candidate</th><th>Interview</th><th>Session</th><th>Window</th><th>Status</th></tr></thead>
+    <tbody>
+    {% for row in rows %}
+      <tr>
+        <td>{{ row.candidate.name }}</td>
+        <td>{{ row.interview.title }}</td>
+        <td>{{ row.drive.name }}</td>
+        <td>{{ row.slot.window_start|local }}<br>to {{ row.slot.window_end|local }}</td>
+        <td><span class="tag">{{ row.slot.status|title }}</span></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted">Nothing has been assigned to you yet.</p>
+  {% endif %}
+</section>
+{% endblock %}
