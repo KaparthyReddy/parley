@@ -7,7 +7,7 @@
 <div class="flash err">Skipped: {% for name, why in skipped %}{{ name }} ({{ why }}){% if not loop.last %}, {% endif %}{% endfor %}</div>
 {% endif %}
 
-{% if locked %}
+{% if interview.status != 'published' %}
 <div class="flash err">Publish this interview on the Settings tab before scheduling candidates.</div>
 {% else %}
 <section class="panel">
