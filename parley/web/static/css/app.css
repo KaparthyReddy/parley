@@ -43,10 +43,12 @@ h2 { margin: 0 0 12px; font-size: 1.1rem; }
 code { font-size: 0.85rem; }
 .muted { color: var(--muted); }
 .small { font-size: 0.85rem; }
+.hint { color: var(--muted); font-size: 0.85rem; margin: 6px 0 0; }
 
 button,
 select,
-input {
+input,
+textarea {
   font: inherit;
   color: var(--fg);
 }
@@ -76,7 +78,8 @@ button.danger { color: var(--danger); }
 button:disabled { opacity: 0.5; cursor: not-allowed; }
 
 input,
-select {
+select,
+textarea {
   width: 100%;
   padding: 9px 12px;
   border-radius: 8px;
@@ -84,6 +87,7 @@ select {
   background: var(--card);
 }
 
+textarea { resize: vertical; min-height: 64px; }
 input[readonly] { color: var(--muted); }
 
 label {
@@ -95,10 +99,31 @@ label {
 }
 
 label input,
-label select { color: var(--fg); }
+label select,
+label textarea { color: var(--fg); }
+
+label.check {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  color: var(--fg);
+}
+
+label.check input { width: auto; }
+
+fieldset.plain {
+  border: none;
+  padding: 0;
+  margin: 0 0 8px;
+  min-width: 0;
+}
+
+fieldset.plain legend { padding: 0; margin-bottom: 6px; color: var(--muted); font-size: 0.9rem; }
 
 .stack { display: flex; flex-direction: column; gap: 14px; }
 .stack.narrow { max-width: 380px; }
+.row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 6px 0; }
+.row form { margin: 0; }
 
 .flash {
   padding: 10px 14px;
@@ -187,6 +212,30 @@ body.shell {
 .content { padding: 28px 32px 48px; max-width: 1100px; width: 100%; }
 .page-head { margin-bottom: 20px; }
 
+.tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 18px;
+}
+
+.tab {
+  padding: 8px 14px;
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: 8px 8px 0 0;
+  color: var(--muted);
+  text-decoration: none;
+}
+
+.tab.active {
+  color: var(--fg);
+  font-weight: 600;
+  border-color: var(--border);
+  background: var(--card);
+}
+
 .panel {
   padding: 18px 20px;
   margin-bottom: 18px;
@@ -249,6 +298,25 @@ td.detail { max-width: 280px; word-break: break-word; color: var(--muted); font-
   gap: 14px;
   align-items: end;
 }
+
+.span-2 { grid-column: 1 / -1; }
+
+.checks {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 6px 14px;
+}
+
+details.item {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 14px;
+  margin-bottom: 10px;
+  background: var(--card);
+}
+
+details.item > summary { cursor: pointer; }
+details.item[open] > summary { margin-bottom: 12px; }
 
 .filter-row { display: flex; gap: 10px; margin-bottom: 14px; flex-wrap: wrap; }
 .filter-row input[type="search"] { flex: 1; min-width: 180px; width: auto; }
