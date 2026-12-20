@@ -1,0 +1,44 @@
+{% extends "app.html" %}
+{% block title %}Interviews - Parley{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>Interviews</h1>
+  <p class="muted">Each interview has its own questions, fact sheet, time limit and schedule.</p>
+</div>
+
+<section class="panel">
+  <div class="row">
+    <a class="button primary" href="/admin/interviews/new{% if drive_filter %}?session={{ drive_filter }}{% endif %}">Create new interview</a>
+    <form method="get" action="/admin/interviews" class="row">
+      <select name="session">
+        <option value="">All sessions</option>
+        {% for row in drive_rows %}<option value="{{ row.drive.id }}"{% if row.drive.id == drive_filter %} selected{% endif %}>{{ row.drive.name }}</option>{% endfor %}
+      </select>
+      <button type="submit">Filter</button>
+    </form>
+  </div>
+</section>
+
+<section class="panel">
+  <h2>All interviews <span class="count">{{ rows|length }}</span></h2>
+  {% if rows %}
+  <table>
+    <thead><tr><th>Title</th><th>Session</th><th>Round</th><th>Status</th><th>Questions</th><th>Scheduled</th></tr></thead>
+    <tbody>
+    {% for row in rows %}
+      <tr>
+        <td><a href="/admin/interviews/{{ row.interview.id }}">{{ row.interview.title }}</a></td>
+        <td><a href="/admin/sessions/{{ row.drive.id }}">{{ row.drive.name }}</a></td>
+        <td>{{ row.interview.round_no }}</td>
+        <td><span class="tag {{ 'ok' if row.interview.status == 'published' else '' }}">{{ row.interview.status|title }}</span></td>
+        <td>{{ row.questions }}</td>
+        <td>{{ row.slots }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted">No interviews yet. Create a session first, then an interview inside it.</p>
+  {% endif %}
+</section>
+{% endblock %}
