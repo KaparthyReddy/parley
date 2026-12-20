@@ -17,7 +17,15 @@ from .db.migrate import upgrade
 from .dialogue.script import load_script
 from .providers.mock import MockLLM, MockSTT, MockTTS
 from .web.errors import install_handlers, install_security_headers
-from .web.routes import account, admin, auth, pages, room
+from .web.routes import (
+    account,
+    admin,
+    admin_interviews,
+    admin_sessions,
+    auth,
+    pages,
+    room,
+)
 
 logging.basicConfig(level=logging.INFO)
 
@@ -113,6 +121,8 @@ def create_app(
     app.include_router(auth.router)
     app.include_router(account.router)
     app.include_router(admin.router)
+    app.include_router(admin_sessions.router)
+    app.include_router(admin_interviews.router)
     app.include_router(pages.router)
     app.include_router(room.router)
 
