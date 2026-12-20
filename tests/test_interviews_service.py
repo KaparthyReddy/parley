@@ -250,6 +250,31 @@ def test_updating_settings_cannot_break_existing_slots(s, org, admin):
         )
 
 
+def test_settings_form_round_trips(s, admin):
+    drive = make_drive(s, admin)
+    interview = make_interview(
+        s,
+        admin,
+        drive,
+        title="Round trip",
+        duration="30",
+        question_count="4",
+        think_policy="fixed",
+        think_fixed="45",
+    )
+    form = interviews.settings_form(interview)
+    assert form["duration"] == "30"
+    assert form["think_fixed"] == "45"
+    interviews.update_interview(
+        s, actor=admin, interview_id=interview.id, form=form, tz=timezone.utc
+    )
+    assert interview.title == "Round trip"
+    assert interview.duration_minutes == 30
+    assert interview.question_count == 4
+    assert interview.think_seconds_fixed == 45
+    assert interview.persona == interviews.DEFAULT_PERSONA
+
+
 def test_deleting_an_interview_removes_its_content(s, org, admin):
     drive = make_drive(s, admin)
     interview = make_interview(s, admin, drive)
@@ -264,4 +289,48 @@ def test_deleting_an_interview_removes_its_content(s, org, admin):
     assert interviews.list_facts(s, interview.id) == []
 
 
-def test_deleting_
+def test_deleting_needs_scheduled_slots_cancelled_first(s, org, admin):
+    drive = make_drive(s, admin)
+    interview = published_interview(s, admin, drive)
+    candidate = make_user(s, org, "ian@example.com", "interviewee")
+    created = slots.create_slots(
+        s,
+        actor=admin,
+        interview_id=interview.id,
+        candidate_ids=[candidate.id],
+        window_start="2030-01-07T09:00",
+        window_end="2030-01-07T17:00",
+        tz=timezone.utc,
+    )
+    interviews.unpublish(s, actor=admin, interview_id=interview.id)
+    with pytest.raises(Conflict):
+        interviews.delete_interview(s, actor=admin, interview_id=interview.id)
+    slots.cancel_slot(
+        s, actor=admin, interview_id=interview.id, slot_id=created.created[0].id
+    )
+    interviews.delete_interview(s, actor=admin, interview_id=interview.id)
+
+
+def test_list_interviews_counts_questions_and_slots(s, org, admin):
+    first = make_drive(s, admin, name="SDE-1")
+    second = make_drive(
+        s, admin, name="SDE-2", starts_on="2030-02-04", ends_on="2030-02-06"
+    )
+    one = published_interview(s, admin, first, questions=2, title="One")
+    make_interview(s, admin, second, title="Two")
+    ian = make_user(s, org, "ian@example.com", "interviewee")
+    slots.create_slots(
+        s,
+        actor=admin,
+        interview_id=one.id,
+        candidate_ids=[ian.id],
+        window_start="2030-01-07T09:00",
+        window_end="2030-01-07T17:00",
+        tz=timezone.utc,
+    )
+    rows = interviews.list_interviews(s, org.id)
+    by_title = {row.interview.title: row for row in rows}
+    assert (by_title["One"].questions, by_title["One"].slots) == (2, 1)
+    assert (by_title["Two"].questions, by_title["Two"].slots) == (0, 0)
+    filtered = interviews.list_interviews(s, org.id, drive_id=second.id)
+    assert [row.interview.title for row in filtered] == ["Two"]
