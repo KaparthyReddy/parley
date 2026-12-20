@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from datetime import timezone as dt_timezone
+from datetime import tzinfo
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from dotenv import load_dotenv
 
@@ -27,6 +30,7 @@ class Settings:
     session_days: int = 7
     invite_days: int = 7
     cookie_secure: bool = False
+    timezone: str = "UTC"
 
     @property
     def interview_path(self) -> Path:
@@ -36,6 +40,13 @@ class Settings:
     @property
     def is_production(self) -> bool:
         return self.app_env.lower() == "production"
+
+    @property
+    def tz(self) -> tzinfo:
+        try:
+            return ZoneInfo(self.timezone)
+        except (ZoneInfoNotFoundError, ValueError, OSError):
+            return dt_timezone.utc
 
     def require_groq_key(self) -> str:
         if not self.groq_api_key:
@@ -71,4 +82,5 @@ def load_settings() -> Settings:
         session_days=_int("PARLEY_SESSION_DAYS", defaults.session_days),
         invite_days=_int("PARLEY_INVITE_DAYS", defaults.invite_days),
         cookie_secure=os.getenv("PARLEY_COOKIE_SECURE", "").lower() in TRUTHY,
+        timezone=os.getenv("PARLEY_TIMEZONE", defaults.timezone).strip() or "UTC",
     )
