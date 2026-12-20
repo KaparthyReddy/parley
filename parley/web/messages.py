@@ -5,4 +5,12 @@ NOTICES = {
     "revoked": "Invitation revoked.",
     "password": "Password updated. Other devices were signed out.",
     "others": "Other devices were signed out.",
+    "created": "Created.",
+    "saved": "Changes saved.",
+    "deleted": "Deleted.",
+    "published": "Interview published. It can now be scheduled.",
+    "unpublished": "Interview unpublished. You can edit it again.",
+    "cancelled": "Slot cancelled.",
+    "rescheduled": "Window updated.",
+    "assigned": "Evaluators updated.",
 }
