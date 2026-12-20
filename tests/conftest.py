@@ -56,14 +56,15 @@ def admin(s, org):
 
 
 def web_settings(tmp_path, **changes):
-    return dataclasses.replace(
-        load_settings(),
+    options = dict(
         cookie_secure=False,
         app_env="development",
         base_url="http://testserver",
         database_url=f"sqlite:///{tmp_path / 'web.db'}",
-        **changes,
+        timezone="UTC",
     )
+    options.update(changes)
+    return dataclasses.replace(load_settings(), **options)
 
 
 class Web:
