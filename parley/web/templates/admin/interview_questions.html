@@ -1,0 +1,108 @@
+{% extends "app.html" %}
+{% block title %}Questions - {{ interview.title }} - Parley{% endblock %}
+{% block content %}
+{% include "admin/_interview_head.html" %}
+
+{% if locked %}
+<div class="flash err">This interview is published, so its questions are locked. Unpublish it on the Settings tab to edit them.</div>
+{% endif %}
+
+<section class="panel">
+  <h2>Questions <span class="count">{{ items|length }}</span></h2>
+  <p class="hint">Questions are asked in this order. Mark a question optional to let the interviewer skip it when time is short. The rubric is one point per line; the interviewer follows up on points the candidate has not covered.</p>
+  {% for item in items %}
+  {% set q = item.q %}
+  <details class="item">
+    <summary><strong>{{ q.position }}.</strong> {{ q.text }} <span class="tag">{{ q.difficulty|title }}</span>{% if q.optional %} <span class="tag">Optional</span>{% endif %}</summary>
+    <fieldset class="plain"{% if locked %} disabled{% endif %}>
+      <form method="post" action="/admin/interviews/{{ interview.id }}/questions/{{ q.id }}" class="grid-form">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <label class="span-2">Question<textarea name="text" rows="2" maxlength="1000" required>{{ q.text }}</textarea></label>
+        <label class="span-2">Expected answer (for evaluators and the AI scorer)<textarea name="expected_answer" rows="3" maxlength="4000">{{ q.expected_answer or '' }}</textarea></label>
+        <label class="span-2">Rubric (one point per line)<textarea name="rubric" rows="3">{{ item.rubric }}</textarea></label>
+        <label>Difficulty
+          <select name="difficulty">{% for d in difficulties %}<option value="{{ d }}"{% if d == q.difficulty %} selected{% endif %}>{{ d|title }}</option>{% endfor %}</select>
+        </label>
+        <label>Think time override (s)<input type="number" name="think_seconds" min="5" max="600" value="{{ q.think_seconds or '' }}"></label>
+        <label>Estimated answer time (s)<input type="number" name="est_seconds" min="10" max="900" value="{{ q.est_seconds }}"></label>
+        <label>Weight<input type="number" name="weight" min="0.1" max="10" step="0.1" value="{{ '%g'|format(q.weight) }}"></label>
+        <label>Follow-ups<input type="number" name="max_probes" min="0" max="3" value="{{ q.max_probes }}"></label>
+        <label class="check"><input type="checkbox" name="optional" value="on"{% if q.optional %} checked{% endif %}> Optional</label>
+        <button type="submit" class="primary">Save question</button>
+      </form>
+      <div class="row">
+        <form method="post" action="/admin/interviews/{{ interview.id }}/questions/{{ q.id }}/move">
+          <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="direction" value="up">
+          <button type="submit"{% if loop.first %} disabled{% endif %}>Move up</button>
+        </form>
+        <form method="post" action="/admin/interviews/{{ interview.id }}/questions/{{ q.id }}/move">
+          <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="direction" value="down">
+          <button type="submit"{% if loop.last %} disabled{% endif %}>Move down</button>
+        </form>
+        <form method="post" action="/admin/interviews/{{ interview.id }}/questions/{{ q.id }}/delete" data-confirm="Delete this question?">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <button type="submit" class="danger">Delete</button>
+        </form>
+      </div>
+    </fieldset>
+  </details>
+  {% else %}
+  <p class="muted">No questions yet.</p>
+  {% endfor %}
+</section>
+
+<section class="panel">
+  <h2>Add a question</h2>
+  <fieldset class="plain"{% if locked %} disabled{% endif %}>
+    <form method="post" action="/admin/interviews/{{ interview.id }}/questions" class="grid-form">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <label class="span-2">Question<textarea name="text" rows="2" maxlength="1000" required>{{ new_form.text or '' }}</textarea></label>
+      <label class="span-2">Expected answer<textarea name="expected_answer" rows="3" maxlength="4000">{{ new_form.expected_answer or '' }}</textarea></label>
+      <label class="span-2">Rubric (one point per line)<textarea name="rubric" rows="3">{{ new_form.rubric or '' }}</textarea></label>
+      <label>Difficulty
+        <select name="difficulty">{% for d in difficulties %}<option value="{{ d }}"{% if (new_form.difficulty or 'medium') == d %} selected{% endif %}>{{ d|title }}</option>{% endfor %}</select>
+      </label>
+      <label>Think time override (s)<input type="number" name="think_seconds" min="5" max="600" value="{{ new_form.think_seconds or '' }}"></label>
+      <label>Estimated answer time (s)<input type="number" name="est_seconds" min="10" max="900" value="{{ new_form.est_seconds or 90 }}"></label>
+      <label>Weight<input type="number" name="weight" min="0.1" max="10" step="0.1" value="{{ new_form.weight or 1 }}"></label>
+      <label>Follow-ups<input type="number" name="max_probes" min="0" max="3" value="{{ new_form.max_probes or 1 }}"></label>
+      <label class="check"><input type="checkbox" name="optional" value="on"{% if new_form.optional %} checked{% endif %}> Optional</label>
+      <button type="submit" class="primary">Add question</button>
+    </form>
+  </fieldset>
+</section>
+
+<section class="panel">
+  <h2>Fact sheet <span class="count">{{ facts|length }}</span></h2>
+  <p class="hint">Facts the interviewer may share when a candidate asks about the role or company. Anything not listed here is never answered, and is passed to the recruiter instead.</p>
+  {% if facts %}
+  <table>
+    <thead><tr><th>Topic</th><th>Answer</th><th></th></tr></thead>
+    <tbody>
+    {% for fact in facts %}
+      <tr>
+        <td>{{ fact.topic }}</td>
+        <td>{{ fact.answer }}</td>
+        <td class="actions">
+          <fieldset class="plain"{% if locked %} disabled{% endif %}>
+            <form method="post" action="/admin/interviews/{{ interview.id }}/facts/{{ fact.id }}/delete" data-confirm="Delete this fact?">
+              <input type="hidden" name="csrf" value="{{ csrf }}">
+              <button type="submit" class="danger">Delete</button>
+            </form>
+          </fieldset>
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+  <fieldset class="plain"{% if locked %} disabled{% endif %}>
+    <form method="post" action="/admin/interviews/{{ interview.id }}/facts" class="grid-form">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <label>Topic<input type="text" name="topic" maxlength="120" placeholder="work location" required></label>
+      <label class="span-2">Answer<input type="text" name="answer" maxlength="1000" placeholder="Hybrid, three days a week in the office." required></label>
+      <button type="submit">Add fact</button>
+    </form>
+  </fieldset>
+</section>
+{% endblock %}
