@@ -18,20 +18,8 @@ NAV: dict[str, tuple[NavItem, ...]] = {
     "admin": (
         NavItem("dashboard", "Dashboard", "/admin"),
         NavItem("people", "People", "/admin/people"),
-        NavItem(
-            "sessions",
-            "Sessions",
-            "/admin/sessions",
-            7,
-            "Recruitment windows such as SDE-1, SDE-2, Remedials and Backups, with dates and durations that apply to a whole session or a single day.",
-        ),
-        NavItem(
-            "interviews",
-            "Interviews",
-            "/admin/interviews",
-            7,
-            "Create interviews: duration, number of questions, retry limit, think time per question, persona and closing message.",
-        ),
+        NavItem("sessions", "Sessions", "/admin/sessions"),
+        NavItem("interviews", "Interviews", "/admin/interviews"),
         NavItem(
             "documents",
             "Documents",
@@ -77,13 +65,7 @@ NAV: dict[str, tuple[NavItem, ...]] = {
             11,
             "Your final evaluations. Once submitted they can never be changed.",
         ),
-        NavItem(
-            "assigned",
-            "Assigned",
-            "/evaluator/assigned",
-            7,
-            "Candidates assigned to you for review.",
-        ),
+        NavItem("assigned", "Assigned", "/evaluator/assigned"),
         NavItem(
             "calibration",
             "Calibration",
