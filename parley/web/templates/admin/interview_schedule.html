@@ -1,0 +1,95 @@
+{% extends "app.html" %}
+{% block title %}Schedule - {{ interview.title }} - Parley{% endblock %}
+{% block content %}
+{% include "admin/_interview_head.html" %}
+
+{% if skipped %}
+<div class="flash err">Skipped: {% for name, why in skipped %}{{ name }} ({{ why }}){% if not loop.last %}, {% endif %}{% endfor %}</div>
+{% endif %}
+
+{% if locked %}
+<div class="flash err">Publish this interview on the Settings tab before scheduling candidates.</div>
+{% else %}
+<section class="panel">
+  <h2>Schedule candidates</h2>
+  <p class="hint">Times are in {{ tz_name }}. The window is when a candidate may join; it must be at least {{ minutes }} minutes long{% if interview.scope == 'day' %} and on {{ interview.day }}{% else %} and inside {{ drive.starts_on }} to {{ drive.ends_on }}{% endif %}.</p>
+  <form method="post" action="/admin/interviews/{{ interview.id }}/schedule" class="stack">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <div class="grid-form">
+      <label>Window opens<input type="datetime-local" name="window_start" value="{{ form.window_start or '' }}" required></label>
+      <label>Window closes<input type="datetime-local" name="window_end" value="{{ form.window_end or '' }}" required></label>
+    </div>
+    <fieldset class="plain">
+      <legend>Candidates</legend>
+      {% if candidates %}
+      <div class="checks">
+        {% for c in candidates %}<label class="check"><input type="checkbox" name="candidate_ids" value="{{ c.id }}"{% if c.id in selected_candidates %} checked{% endif %}> {{ c.name }} <span class="muted small">{{ c.email }}</span></label>{% endfor %}
+      </div>
+      {% else %}
+      <p class="muted">No active candidates yet. Invite some on the People page.</p>
+      {% endif %}
+    </fieldset>
+    <fieldset class="plain">
+      <legend>Evaluators (optional)</legend>
+      {% if evaluators %}
+      <div class="checks">
+        {% for e in evaluators %}<label class="check"><input type="checkbox" name="evaluator_ids" value="{{ e.id }}"{% if e.id in selected_evaluators %} checked{% endif %}> {{ e.name }}</label>{% endfor %}
+      </div>
+      {% else %}
+      <p class="muted">No evaluators yet. Invite some on the People page.</p>
+      {% endif %}
+    </fieldset>
+    <div><button type="submit" class="primary">Schedule</button></div>
+  </form>
+</section>
+{% endif %}
+
+<section class="panel">
+  <h2>Scheduled <span class="count">{{ rows|length }}</span></h2>
+  {% if rows %}
+  <table>
+    <thead><tr><th>Candidate</th><th>Window</th><th>Status</th><th>Evaluators</th><th></th></tr></thead>
+    <tbody>
+    {% for row in rows %}
+      <tr>
+        <td>{{ row.candidate.name }}<br><span class="muted small">{{ row.candidate.email }}</span></td>
+        <td>{{ row.slot.window_start|local }}<br>to {{ row.slot.window_end|local }}</td>
+        <td><span class="tag {{ 'ok' if row.slot.status == 'scheduled' else 'off' if row.slot.status == 'cancelled' else '' }}">{{ row.slot.status|title }}</span></td>
+        <td>{% for ev in row.evaluators %}{{ ev.name }}{% if not loop.last %}, {% endif %}{% else %}-{% endfor %}</td>
+        <td>
+          {% if row.slot.status != 'cancelled' %}
+          <details class="item">
+            <summary>Manage</summary>
+            {% if row.slot.status == 'scheduled' %}
+            <form method="post" action="/admin/interviews/{{ interview.id }}/slots/{{ row.slot.id }}/window" class="stack">
+              <input type="hidden" name="csrf" value="{{ csrf }}">
+              <label>Opens<input type="datetime-local" name="window_start" value="{{ row.slot.window_start|local_input }}" required></label>
+              <label>Closes<input type="datetime-local" name="window_end" value="{{ row.slot.window_end|local_input }}" required></label>
+              <div><button type="submit">Update window</button></div>
+            </form>
+            {% endif %}
+            <form method="post" action="/admin/interviews/{{ interview.id }}/slots/{{ row.slot.id }}/evaluators" class="stack">
+              <input type="hidden" name="csrf" value="{{ csrf }}">
+              <div class="checks">
+                {% for e in evaluators %}<label class="check"><input type="checkbox" name="evaluator_ids" value="{{ e.id }}"{% if e in row.evaluators %} checked{% endif %}> {{ e.name }}</label>{% else %}<span class="muted">No evaluators available.</span>{% endfor %}
+              </div>
+              <div><button type="submit">Save evaluators</button></div>
+            </form>
+            {% if row.slot.status == 'scheduled' %}
+            <form method="post" action="/admin/interviews/{{ interview.id }}/slots/{{ row.slot.id }}/cancel" data-confirm="Cancel the slot for {{ row.candidate.name }}?">
+              <input type="hidden" name="csrf" value="{{ csrf }}">
+              <button type="submit" class="danger">Cancel slot</button>
+            </form>
+            {% endif %}
+          </details>
+          {% endif %}
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted">Nobody is scheduled yet.</p>
+  {% endif %}
+</section>
+{% endblock %}
