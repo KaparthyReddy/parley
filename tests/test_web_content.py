@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from parley.services import interviews, slots, users
+from parley.services import drives, interviews, slots, users
 from parley.web.routes import room
 from tests.helpers import make_drive, make_interview, published_interview
 
