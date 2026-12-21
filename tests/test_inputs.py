@@ -1,4 +1,4 @@
-from datetime import date, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
@@ -73,6 +73,7 @@ def test_rubric_field():
 
 def test_settings_timezone_falls_back_to_utc():
     assert Settings(timezone="Not/AZone").tz == timezone.utc
-    assert Settings(timezone="Asia/Kolkata").tz.utcoffset(None) == timedelta(
+    kolkata = Settings(timezone="Asia/Kolkata").tz
+    assert datetime(2030, 1, 7, 12, 0, tzinfo=kolkata).utcoffset() == timedelta(
         hours=5, minutes=30
     )
