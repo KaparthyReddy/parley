@@ -65,7 +65,8 @@ def seed_drive(web, **over):
 def seed(web, *, publish=True, questions=2, **over):
     with web.app.state.db.session() as s:
         admin = users.get_by_email(s, "admin@example.com")
-        drive = make_drive(s, admin)
+        existing = drives.list_drives(s, admin.org_id)
+        drive = existing[0].drive if existing else make_drive(s, admin)
         if publish:
             interview = published_interview(s, admin, drive, questions=questions, **over)
         else:
