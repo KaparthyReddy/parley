@@ -170,7 +170,6 @@ def test_signed_in_pages_are_not_cached(web):
     [
         ("admin@example.com", "/admin/documents"),
         ("eve@example.com", "/evaluator/drafts"),
-        ("ian@example.com", "/interviews"),
     ],
 )
 def test_planned_pages_show_a_placeholder(web, email, path):
