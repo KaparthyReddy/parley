@@ -76,20 +76,8 @@ NAV: dict[str, tuple[NavItem, ...]] = {
     ),
     "interviewee": (
         NavItem("home", "Home", "/home"),
-        NavItem(
-            "interviews",
-            "My interviews",
-            "/interviews",
-            8,
-            "Your past interviews and their outcomes, for example SDE-1 Round 1: Selected.",
-        ),
-        NavItem(
-            "practice",
-            "Practice",
-            "/practice",
-            8,
-            "An unrecorded practice interview with instant tips.",
-        ),
+        NavItem("interviews", "My interviews", "/interviews"),
+        NavItem("practice", "Practice", "/practice"),
     ),
 }
 
