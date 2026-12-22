@@ -1,0 +1,97 @@
+{% extends "app.html" %}
+{% block title %}{{ interview.title }} - Parley{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/css/interviewee.css">{% endblock %}
+{% block scripts %}<script src="/static/js/precheck.js" defer></script>{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>{{ interview.title }}</h1>
+  <p class="muted">{{ drive.name }} &middot; Round {{ interview.round_no }} &middot; about {{ minutes }} minutes</p>
+</div>
+
+{% if blocked %}
+<section class="panel">
+  <div class="flash err">{{ blocked }}</div>
+  <p><a href="/interviews">Back to my interviews</a></p>
+</section>
+{% elif info.state == 'early' %}
+<section class="panel">
+  <h2>Not open yet</h2>
+  <p>Your window opens on {{ slot.window_start|local }}. Device checks open 15 minutes earlier.</p>
+  <p><a href="/home">Back to home</a></p>
+</section>
+{% else %}
+<section id="setup" class="panel setup">
+  <span class="spinner" aria-hidden="true"></span>
+  <span>Setting things up&hellip;</span>
+</section>
+<noscript><div class="flash err">JavaScript is required for the device check.</div></noscript>
+
+<div id="checks" hidden>
+  <section class="panel">
+    <h2>Check your device</h2>
+    <ul class="checklist">
+      <li>
+        <span class="label">Browser</span>
+        <span id="st-browser" class="status">Checking</span>
+      </li>
+      <li>
+        <span class="label">Microphone</span>
+        <span id="st-mic" class="status">Not tested</span>
+        <button type="button" id="mic-btn">Test microphone</button>
+      </li>
+      <li>
+        <span class="label"></span>
+        <div class="mic-meter"><div id="mic-level"></div></div>
+      </li>
+      <li>
+        <span class="label">Speakers</span>
+        <span id="st-speaker" class="status">Not tested</span>
+        <button type="button" id="speaker-btn">Play a sound</button>
+        <button type="button" id="speaker-ok" hidden>I heard it</button>
+      </li>
+    </ul>
+    <p class="hint">Headphones and a quiet room give the best results.</p>
+  </section>
+
+  <section class="panel">
+    <h2>How it works</h2>
+    <ul class="rules">
+      <li>The interview lasts about {{ minutes }} minutes. The interviewer speaks first.</li>
+      <li>Your microphone is off while the interviewer speaks and turns on when it is your turn.</li>
+      {% if interview.retries_max > 0 %}
+      <li>After you answer, you see what was heard and choose OK or Retry. You can retry up to {{ interview.retries_max }} time{{ '' if interview.retries_max == 1 else 's' }}. After that, your answer is sent automatically.</li>
+      {% else %}
+      <li>Your answers are sent as soon as you finish speaking.</li>
+      {% endif %}
+      <li>If you stay silent, you will see options such as repeating the question. After three silent turns in a row, the interviewer moves on and returns to that question at the end.</li>
+      <li>During the first half of a question you can press Interrupt to add to your previous answer.</li>
+      <li>Press End to leave early. You will be asked to confirm, and your attempt will count as used.</li>
+    </ul>
+  </section>
+
+  <section class="panel">
+    <h2>Before you start</h2>
+    {% if consent_at %}
+    <p>You accepted the notice on {{ consent_at|local }}.</p>
+    <details class="item"><summary>Read the notice again</summary>
+      <ul>{% for point in points %}<li>{{ point }}</li>{% endfor %}</ul>
+    </details>
+    {% else %}
+    <ul>{% for point in points %}<li>{{ point }}</li>{% endfor %}</ul>
+    {% endif %}
+    <form method="post" action="/interview/{{ slot.id }}/start" class="stack">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      {% if not consent_at %}
+      <label class="check"><input type="checkbox" id="consent" name="consent" value="on"> I have read and accept this notice</label>
+      {% endif %}
+      <div>
+        <button type="submit" id="start-btn" class="primary" data-can-start="{{ '1' if can_start else '0' }}" disabled>{% if resume %}Rejoin interview{% else %}Start interview{% endif %}</button>
+      </div>
+      {% if not can_start %}
+      <p class="hint">You can start when your window opens at {{ slot.window_start|local }}.</p>
+      {% endif %}
+    </form>
+  </section>
+</div>
+{% endif %}
+{% endblock %}
