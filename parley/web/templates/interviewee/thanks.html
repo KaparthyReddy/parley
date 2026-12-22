@@ -1,0 +1,26 @@
+{% extends "app.html" %}
+{% block title %}Thank you - Parley{% endblock %}
+{% block content %}
+{% if real %}
+<div class="page-head">
+  <h1>Thank you</h1>
+  <p class="muted">Your interview is complete.</p>
+</div>
+<section class="panel">
+  <p>Human evaluators will review your interview. You will see the outcome under My interviews once it is published.</p>
+  <p><a class="button primary" href="/interviews">View my interviews</a></p>
+</section>
+{% else %}
+<div class="page-head">
+  <h1>Session finished</h1>
+  <p class="muted">This was a practice or preview session. Nothing was saved for evaluators.</p>
+</div>
+<section class="panel">
+  {% if user.role == 'admin' %}
+  <p><a class="button primary" href="/admin">Back to the dashboard</a></p>
+  {% else %}
+  <p><a class="button primary" href="/home">Back to home</a> <a class="button" href="/practice">Practice again</a></p>
+  {% endif %}
+</section>
+{% endif %}
+{% endblock %}
