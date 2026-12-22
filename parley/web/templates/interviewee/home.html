@@ -7,30 +7,39 @@
 </div>
 
 <section class="panel">
-  <h2>Upcoming <span class="count">{{ upcoming|length }}</span></h2>
-  {% if upcoming %}
+  <h2>Upcoming <span class="count">{{ items|length }}</span></h2>
+  {% if items %}
   <table>
-    <thead><tr><th>Interview</th><th>Session</th><th>You can join between</th><th>Length</th></tr></thead>
+    <thead><tr><th>Interview</th><th>Session</th><th>Window</th><th>Length</th><th></th></tr></thead>
     <tbody>
-    {% for row in upcoming %}
+    {% for item in items %}
       <tr>
-        <td>{{ row.interview.title }}</td>
-        <td>{{ row.drive.name }}</td>
-        <td>{{ row.slot.window_start|local }}<br>and {{ row.slot.window_end|local }}</td>
-        <td>{{ row.minutes }} min</td>
+        <td>{{ item.interview.title }}</td>
+        <td>{{ item.drive.name }}</td>
+        <td>{{ item.slot.window_start|local }}<br>to {{ item.slot.window_end|local }}</td>
+        <td>{{ item.minutes }} min</td>
+        <td>
+          {% if item.info.state == 'open' %}
+          <a class="button primary" href="/interview/{{ item.slot.id }}">{% if item.attempt %}Rejoin{% else %}Join now{% endif %}</a>
+          {% elif item.info.state == 'check' %}
+          <a class="button" href="/interview/{{ item.slot.id }}">Check your device</a>
+          <div class="muted small">You can start at {{ item.slot.window_start|local }}</div>
+          {% else %}
+          <span class="muted">Opens {{ item.slot.window_start|local }}</span>
+          {% endif %}
+        </td>
       </tr>
     {% endfor %}
     </tbody>
   </table>
-  <p class="hint">Joining a scheduled interview opens in the next update. Until then you can try the demo below.</p>
   {% else %}
-  <p class="muted">Nothing is scheduled for you yet.</p>
+  <p class="muted">Nothing is scheduled for you right now.</p>
   {% endif %}
 </section>
 
 <section class="panel">
-  <h2>Try the interview room</h2>
-  <p>Take the demo interview to see how it works. Use your speakers or headphones.</p>
-  <a class="button primary" href="/room">Open interview room</a>
+  <h2>Practice first</h2>
+  <p>Try a practice interview to get comfortable. Nothing is sent to evaluators.</p>
+  <a class="button" href="/practice">Go to practice</a>
 </section>
 {% endblock %}
