@@ -3,23 +3,24 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Parley</title>
+  <title>Interview - Parley</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/dialog.css">
 </head>
 <body>
   <main>
     <header>
-      <h1 id="title">Parley</h1>
-      <p id="meta">Voice interview</p>
+      <h1 id="title">Interview</h1>
+      <p id="meta">Setting things up&hellip;</p>
     </header>
     <section class="controls">
-      <button id="start" type="button">Start interview</button>
+      <button id="start" type="button" disabled>Start interview</button>
       <button id="stop" type="button" disabled>End</button>
       <button id="interrupt" type="button" disabled>Interrupt</button>
       <span id="state" class="pill" data-state="idle">Idle</span>
     </section>
-    <section class="options">
+    <section class="options" id="options">
       <label><input type="checkbox" id="review" checked> Review my answer before sending</label>
     </section>
     <div class="mic">
@@ -33,6 +34,16 @@
       <span>Interrupt works during the first half of the interviewer's message.</span>
     </footer>
   </main>
+
+  <dialog id="endDialog" aria-labelledby="endTitle">
+    <h2 id="endTitle">End the interview?</h2>
+    <p>Are you sure? Clicking OK will end the interview and exit this window. Click Cancel to continue the interview.</p>
+    <div class="dialog-actions">
+      <button id="endCancel" type="button" autofocus>Cancel</button>
+      <button id="endConfirm" type="button">OK</button>
+    </div>
+  </dialog>
+
   <script src="/app.js"></script>
 </body>
 </html>
