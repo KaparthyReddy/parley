@@ -2,6 +2,9 @@ const MIC_TAIL_MS = 450;
 const INTERRUPT_LIMIT = 0.5;
 const LEAD_IN = 0.06;
 
+const query = new URLSearchParams(window.location.search);
+const attemptId = query.get("attempt");
+
 const els = {
   title: document.getElementById("title"),
   meta: document.getElementById("meta"),
@@ -9,12 +12,16 @@ const els = {
   stop: document.getElementById("stop"),
   interrupt: document.getElementById("interrupt"),
   state: document.getElementById("state"),
+  options: document.getElementById("options"),
   review: document.getElementById("review"),
   level: document.getElementById("level"),
   micStatus: document.getElementById("micStatus"),
   notice: document.getElementById("notice"),
   log: document.getElementById("log"),
   latency: document.getElementById("latency"),
+  endDialog: document.getElementById("endDialog"),
+  endCancel: document.getElementById("endCancel"),
+  endConfirm: document.getElementById("endConfirm"),
 };
 
 const STATE_LABELS = {
@@ -32,6 +39,14 @@ const STATE_LABELS = {
 let session = null;
 let draftEl = null;
 let promptEl = null;
+
+if (attemptId && els.options) els.options.hidden = true;
+
+function thanksUrl() {
+  return attemptId
+    ? "/interview/thanks?attempt=" + encodeURIComponent(attemptId)
+    : "/interview/thanks";
+}
 
 function wordTimings(text, start, duration) {
   const words = text.split(/\s+/).filter(Boolean);
@@ -546,11 +561,7 @@ function onEvent(event) {
       clearDraft();
       clearPrompt();
       session.stream.getTracks().forEach((t) => t.stop());
-      setNotice(
-        event.report
-          ? "Interview finished. Report saved in reports/" + event.report
-          : "Interview finished."
-      );
+      setNotice("Interview finished.");
       finishWhenDrained();
       break;
     default:
@@ -575,16 +586,17 @@ function onMessage(data) {
 function finishWhenDrained() {
   const current = session;
   if (!current) return;
-  const tick = () => {
+  const check = () => {
     if (session !== current) return;
     if (current.player.active) {
-      setTimeout(tick, 200);
+      setTimeout(check, 200);
       return;
     }
     current.ws.close();
     teardown(true);
+    window.location.assign(thanksUrl());
   };
-  tick();
+  check();
 }
 
 function teardown(keepNotice) {
@@ -606,7 +618,6 @@ function teardown(keepNotice) {
   els.stop.disabled = true;
   els.interrupt.disabled = true;
   els.interrupt.textContent = "Interrupt";
-  els.review.disabled = false;
   els.micStatus.textContent = "Mic off";
   setLevel(0);
   if (!keepNotice) setNotice("");
@@ -615,7 +626,6 @@ function teardown(keepNotice) {
 
 async function start() {
   els.start.disabled = true;
-  els.review.disabled = true;
   els.log.replaceChildren();
   draftEl = null;
   promptEl = null;
@@ -655,7 +665,7 @@ async function start() {
     mute.connect(micCtx.destination);
 
     const scheme = location.protocol === "https:" ? "wss" : "ws";
-    const ws = new WebSocket(scheme + "://" + location.host + "/ws");
+    const ws = new WebSocket(scheme + "://" + location.host + "/ws" + location.search);
     ws.binaryType = "arraybuffer";
 
     session = {
@@ -700,8 +710,13 @@ async function start() {
     ws.onerror = () => setNotice("Connection error. Is the server running?");
     ws.onclose = () => {
       if (session && !session.ended) {
-        setNotice("Connection closed.");
         teardown(true);
+        if (attemptId) {
+          els.start.disabled = true;
+          setNotice("Connection lost. Go back to your home page to rejoin while your window is open.");
+        } else {
+          setNotice("Connection closed.");
+        }
       }
     };
 
@@ -713,7 +728,6 @@ async function start() {
     if (playCtx) playCtx.close();
     session = null;
     els.start.disabled = false;
-    els.review.disabled = false;
     setNotice(
       err && err.name === "NotAllowedError"
         ? "Microphone access was denied."
@@ -734,15 +748,51 @@ function stop() {
   teardown(false);
 }
 
+function confirmEnd() {
+  if (session) stop();
+  window.location.assign(thanksUrl());
+}
+
 els.start.addEventListener("click", start);
-els.stop.addEventListener("click", stop);
+els.stop.addEventListener("click", () => {
+  if (!session) return;
+  if (els.endDialog && typeof els.endDialog.showModal === "function") {
+    els.endDialog.showModal();
+  } else if (
+    window.confirm(
+      "Are you sure? Clicking OK will end the interview and exit this window."
+    )
+  ) {
+    confirmEnd();
+  }
+});
+els.endCancel.addEventListener("click", () => els.endDialog.close());
+els.endConfirm.addEventListener("click", () => {
+  els.endDialog.close();
+  confirmEnd();
+});
 els.interrupt.addEventListener("click", onInterruptClick);
+
+window.addEventListener("beforeunload", (event) => {
+  if (session && !session.ended) {
+    event.preventDefault();
+    event.returnValue = "";
+  }
+});
+
 requestAnimationFrame(tick);
 
-fetch("/api/interview")
-  .then((response) => response.json())
+fetch("/api/interview" + location.search)
+  .then((response) => {
+    if (!response.ok) throw new Error("not ok");
+    return response.json();
+  })
   .then((info) => {
     els.title.textContent = info.title;
     els.meta.textContent = info.role + " at " + info.company;
+    els.start.disabled = false;
   })
-  .catch(() => {});
+  .catch(() => {
+    els.meta.textContent = "";
+    setNotice("Could not load the interview. Reload the page or go back to your home page.");
+  });
