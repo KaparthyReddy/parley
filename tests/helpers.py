@@ -1,5 +1,6 @@
-from parley.auth import passwords  # noqa: F401
-from parley.services import drives, interviews, users
+from datetime import timezone
+
+from parley.services import drives, interviews, slots, users
 
 PASSWORD = "correct-horse-battery"
 
@@ -88,3 +89,16 @@ def make_user(s, org, email, role, name=None):
         role=role,
         password=PASSWORD,
     )
+
+
+def schedule_candidate(s, admin, interview, candidate, start, end, tz=timezone.utc):
+    result = slots.create_slots(
+        s,
+        actor=admin,
+        interview_id=interview.id,
+        candidate_ids=[candidate.id],
+        window_start=start,
+        window_end=end,
+        tz=tz,
+    )
+    return (result.created or result.reused)[0]
