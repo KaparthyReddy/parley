@@ -1,0 +1,29 @@
+{% extends "app.html" %}
+{% block title %}My interviews - Parley{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>My interviews</h1>
+  <p class="muted">Your upcoming and past interviews. Results appear here once they are published.</p>
+</div>
+
+<section class="panel">
+  {% if rows %}
+  <table>
+    <thead><tr><th>Interview</th><th>Session</th><th>Date</th><th>Status</th><th>Result</th></tr></thead>
+    <tbody>
+    {% for row in rows %}
+      <tr>
+        <td>{{ row.interview.title }} <span class="muted small">Round {{ row.interview.round_no }}</span></td>
+        <td>{{ row.drive.name }}</td>
+        <td>{{ row.slot.window_start|local }}</td>
+        <td><span class="tag {{ row.tone }}">{{ row.status }}</span></td>
+        <td>{{ row.result }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted">You have no interviews yet.</p>
+  {% endif %}
+</section>
+{% endblock %}
