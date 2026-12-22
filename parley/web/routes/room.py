@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
+import logging
 import os
 from dataclasses import dataclass
 from urllib.parse import urlparse
 
+import anyio
 from fastapi import APIRouter, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, RedirectResponse
@@ -19,6 +22,8 @@ from ...services.errors import NotFound, ServiceError
 from ...session import InterviewSession
 from ..deps import SESSION_COOKIE, RoleDenied, get_db, require
 
+logger = logging.getLogger(__name__)
+
 router = APIRouter()
 
 WEB_DIR = ROOT / "web"
@@ -27,6 +32,7 @@ MAX_SESSIONS = int(os.getenv("MAX_SESSIONS", "50"))
 ROOM_ROLES = ("interviewee", "admin")
 PREVIEW_COOKIE = "parley_preview"
 PREVIEW_MAX_AGE = 2 * 3600
+CLOSE_TIMEOUT = 10.0
 
 
 @dataclass
@@ -295,21 +301,29 @@ async def ws_endpoint(ws: WebSocket) -> None:
     except WebSocketDisconnect:
         pass
     finally:
-        await session.close()
-        if plan.attempt_id is not None:
-            app.state.live_attempts.discard(plan.attempt_id)
-            if begun:
-                state = session.planner.state
-                reason = attempts.end_reason(
-                    terminated=state.terminated,
-                    finished=state.finished,
-                    time_up=state.time_up,
-                    stop_requested=stop_requested,
-                )
-                with contextlib.suppress(Exception):
-                    await _run_db(
-                        app, lambda s: attempts.finish(s, plan.attempt_id, reason)
+        with anyio.CancelScope(shield=True):
+            try:
+                await asyncio.wait_for(session.close(), timeout=CLOSE_TIMEOUT)
+            except Exception:
+                logger.exception("closing the interview session failed")
+            if plan.attempt_id is not None:
+                app.state.live_attempts.discard(plan.attempt_id)
+                if begun:
+                    state = session.planner.state
+                    reason = attempts.end_reason(
+                        terminated=state.terminated,
+                        finished=state.finished,
+                        time_up=state.time_up,
+                        stop_requested=stop_requested,
                     )
-        app.state.active -= 1
-        with contextlib.suppress(Exception):
-            await ws.close()
+                    try:
+                        await _run_db(
+                            app, lambda s: attempts.finish(s, plan.attempt_id, reason)
+                        )
+                    except Exception:
+                        logger.exception(
+                            "could not record the end of attempt %s", plan.attempt_id
+                        )
+            app.state.active -= 1
+            with contextlib.suppress(Exception):
+                await ws.close()
