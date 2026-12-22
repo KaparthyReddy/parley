@@ -3,16 +3,19 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+from dataclasses import dataclass
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, RedirectResponse
 
 from ...auth import sessions
 from ...config import ROOT
-from ...services import interviews, scripts
-from ...services.errors import NotFound
+from ...db.base import utcnow
+from ...dialogue.script import InterviewScript
+from ...services import attempts, interviews, scripts
+from ...services.errors import NotFound, ServiceError
 from ...session import InterviewSession
 from ..deps import SESSION_COOKIE, RoleDenied, get_db, require
 
@@ -24,6 +27,14 @@ MAX_SESSIONS = int(os.getenv("MAX_SESSIONS", "50"))
 ROOM_ROLES = ("interviewee", "admin")
 PREVIEW_COOKIE = "parley_preview"
 PREVIEW_MAX_AGE = 2 * 3600
+
+
+@dataclass
+class Plan:
+    script: InterviewScript
+    retries: int | None = None
+    attempt_id: int | None = None
+    review: bool | None = None
 
 
 def _number(value: object) -> float | None:
@@ -52,12 +63,39 @@ def _resolve_script(app, s, role: str, org_id: int, cookie_value: str | None):
     return script, interview.retries_max
 
 
+def _attempt_plan(app, s, *, user_id: int, org_id: int, attempt_id: int, live) -> Plan:
+    attempt, _slot, interview, _drive = attempts.validate(
+        s, user_id=user_id, attempt_id=attempt_id, now=utcnow(), live=live
+    )
+    script, loaded = scripts.load_script(s, org_id, interview.id)
+    return Plan(script, loaded.retries_max, attempt.id, loaded.retries_max > 0)
+
+
+async def _run_db(app, fn):
+    def run():
+        with app.state.db.session() as s:
+            return fn(s)
+
+    return await run_in_threadpool(run)
+
+
 @router.get("/room")
-def room(request: Request, interview: int | None = Query(None)):
+def room(
+    request: Request,
+    interview: int | None = Query(None),
+    attempt: int | None = Query(None),
+):
     settings = request.app.state.settings
     with get_db(request).session() as s:
         ctx = require(request, s, *ROOM_ROLES)
-        if interview is not None:
+        if attempt is not None:
+            if ctx.user.role != "interviewee":
+                raise RoleDenied()
+            try:
+                attempts.validate(s, user_id=ctx.user.id, attempt_id=attempt, now=utcnow())
+            except ServiceError:
+                return RedirectResponse("/interviews", status_code=303)
+        elif interview is not None:
             if ctx.user.role != "admin":
                 raise RoleDenied()
             try:
@@ -72,7 +110,7 @@ def room(request: Request, interview: int | None = Query(None)):
     response = FileResponse(
         page, media_type="text/html", headers={"Cache-Control": "no-store"}
     )
-    if interview is not None:
+    if interview is not None and attempt is None:
         response.set_cookie(
             PREVIEW_COOKIE,
             str(interview),
@@ -88,16 +126,32 @@ def room(request: Request, interview: int | None = Query(None)):
 
 
 @router.get("/api/interview")
-def interview_info(request: Request) -> dict:
+def interview_info(request: Request, attempt: int | None = Query(None)) -> dict:
     with get_db(request).session() as s:
         ctx = require(request, s)
-        script, _retries = _resolve_script(
-            request.app,
-            s,
-            ctx.user.role,
-            ctx.user.org_id,
-            request.cookies.get(PREVIEW_COOKIE),
-        )
+        if attempt is not None:
+            if ctx.user.role != "interviewee":
+                raise RoleDenied()
+            try:
+                plan = _attempt_plan(
+                    request.app,
+                    s,
+                    user_id=ctx.user.id,
+                    org_id=ctx.user.org_id,
+                    attempt_id=attempt,
+                    live=frozenset(),
+                )
+            except (ServiceError, ValueError):
+                raise HTTPException(status_code=404)
+            script = plan.script
+        else:
+            script, _retries = _resolve_script(
+                request.app,
+                s,
+                ctx.user.role,
+                ctx.user.org_id,
+                request.cookies.get(PREVIEW_COOKIE),
+            )
     return {
         "title": script.title,
         "company": script.company,
@@ -108,19 +162,20 @@ def interview_info(request: Request) -> dict:
     }
 
 
-async def _identify(ws: WebSocket) -> tuple[str, int] | None:
+async def _identify(ws: WebSocket) -> tuple[str, int, int] | None:
     origin = ws.headers.get("origin")
     if origin and urlparse(origin).netloc != ws.headers.get("host", ""):
         return None
     raw = ws.cookies.get(SESSION_COOKIE)
     app = ws.app
 
-    def check() -> tuple[str, int] | None:
+    def check() -> tuple[str, int, int] | None:
         with app.state.db.session() as s:
             found = sessions.resolve(s, raw, days=app.state.settings.session_days)
             if found is None or found[1].role not in ROOM_ROLES:
                 return None
-            return found[1].role, found[1].org_id
+            user = found[1]
+            return user.role, user.org_id, user.id
 
     return await run_in_threadpool(check)
 
@@ -132,34 +187,61 @@ async def ws_endpoint(ws: WebSocket) -> None:
     if identity is None:
         await ws.close(code=1008)
         return
-    role, org_id = identity
+    role, org_id, user_id = identity
     preview = ws.cookies.get(PREVIEW_COOKIE)
+    attempt_param = ws.query_params.get("attempt")
 
-    def resolve():
+    def resolve() -> Plan | None:
         with app.state.db.session() as s:
-            return _resolve_script(app, s, role, org_id, preview)
+            if attempt_param is not None:
+                if role != "interviewee" or not attempt_param.isdigit():
+                    return None
+                try:
+                    return _attempt_plan(
+                        app,
+                        s,
+                        user_id=user_id,
+                        org_id=org_id,
+                        attempt_id=int(attempt_param),
+                        live=frozenset(app.state.live_attempts),
+                    )
+                except (ServiceError, ValueError):
+                    return None
+            script, retries = _resolve_script(app, s, role, org_id, preview)
+            return Plan(script, retries)
 
-    script, retries = await run_in_threadpool(resolve)
+    plan = await run_in_threadpool(resolve)
+    if plan is None:
+        await ws.close(code=1008)
+        return
     await ws.accept()
     if app.state.active >= MAX_SESSIONS:
         await ws.send_json({"type": "error", "message": "server busy"})
         await ws.close(code=1013)
         return
     app.state.active += 1
+    if plan.attempt_id is not None:
+        app.state.live_attempts.add(plan.attempt_id)
     llm, stt, tts = app.state.providers
     options = dict(app.state.session_options)
-    if retries is not None:
-        options["max_retries"] = retries
+    if plan.retries is not None:
+        options["max_retries"] = plan.retries
+    extra = {}
+    if plan.review is not None:
+        extra["review"] = plan.review
     session = InterviewSession(
-        script,
+        plan.script,
         llm,
         stt,
         tts,
         ws.send_json,
         ws.send_bytes,
         report_dir=REPORT_DIR,
+        **extra,
         **options,
     )
+    begun = False
+    stop_requested = False
     try:
         while True:
             message = await ws.receive()
@@ -180,11 +262,19 @@ async def ws_endpoint(ws: WebSocket) -> None:
                 continue
             kind = payload.get("type")
             if kind == "start":
-                review = payload.get("review")
-                await session.start(
-                    playback_ack=bool(payload.get("playback_ack")),
-                    review=review if isinstance(review, bool) else None,
-                )
+                if plan.attempt_id is not None:
+                    if not begun:
+                        begun = True
+                        await _run_db(
+                            app, lambda s: attempts.begin(s, plan.attempt_id)
+                        )
+                    await session.start(playback_ack=bool(payload.get("playback_ack")))
+                else:
+                    review = payload.get("review")
+                    await session.start(
+                        playback_ack=bool(payload.get("playback_ack")),
+                        review=review if isinstance(review, bool) else None,
+                    )
             elif kind == "playback_idle":
                 count = payload.get("count")
                 if isinstance(count, int) and not isinstance(count, bool):
@@ -200,11 +290,26 @@ async def ws_endpoint(ws: WebSocket) -> None:
             elif kind == "interrupt_cancel":
                 await session.on_interrupt_cancel()
             elif kind == "stop":
+                stop_requested = True
                 break
     except WebSocketDisconnect:
         pass
     finally:
         await session.close()
+        if plan.attempt_id is not None:
+            app.state.live_attempts.discard(plan.attempt_id)
+            if begun:
+                state = session.planner.state
+                reason = attempts.end_reason(
+                    terminated=state.terminated,
+                    finished=state.finished,
+                    time_up=state.time_up,
+                    stop_requested=stop_requested,
+                )
+                with contextlib.suppress(Exception):
+                    await _run_db(
+                        app, lambda s: attempts.finish(s, plan.attempt_id, reason)
+                    )
         app.state.active -= 1
         with contextlib.suppress(Exception):
             await ws.close()
