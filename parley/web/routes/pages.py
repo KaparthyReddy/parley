@@ -2,7 +2,8 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Request
 
-from ...services import slots
+from ...db.base import utcnow
+from ...services import history, slots
 from ..deps import get_db, require
 from ..nav import NAV, NavItem
 from ..render import render
@@ -12,10 +13,12 @@ router = APIRouter()
 
 @router.get("/home")
 def home(request: Request):
+    now = utcnow()
     with get_db(request).session() as s:
         ctx = require(request, s, "interviewee")
-        upcoming = slots.candidate_upcoming(s, ctx.user)
-        return render(request, "interviewee/home.html", ctx=ctx, upcoming=upcoming)
+        history.sweep_missed(s, now)
+        items = history.upcoming_items(s, ctx.user, now)
+        return render(request, "interviewee/home.html", ctx=ctx, items=items)
 
 
 @router.get("/evaluator/assigned")
